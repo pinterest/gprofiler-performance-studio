@@ -103,6 +103,10 @@ services:
       - AWS_DEFAULT_REGION=$AWS_REGION
       - SLACK_BOT_TOKEN=$SLACK_BOT_TOKEN
       - SLACK_CHANNELS=$SLACK_CHANNELS
+      # Start host limit (defaults match the backend's)
+      - MAX_START_REQUEST_HOSTS=${MAX_START_REQUEST_HOSTS:-1000}
+      - START_CONFIRMATION_HOSTS=${START_CONFIRMATION_HOSTS:-100}
+      - PROFILING_SUPPORT_CONTACT=${PROFILING_SUPPORT_CONTACT:-the gProfiler support team}
       # Local Testing: S3 Endpoint for LocalStack
       - S3_ENDPOINT_URL=$S3_ENDPOINT_URL
       # Local Testing: Metrics Configuration
