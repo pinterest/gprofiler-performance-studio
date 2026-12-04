@@ -181,9 +181,10 @@ periodic job rather than on the request path.
 |---|---|
 | `workload_snapshot_meta` | Singleton: `active_generation`, `built_at`, `build_duration_ms` |
 | `workload_tab_counts_0` / `_1` | The six scope tab counts plus active-host count |
+| `workload_service_tab_counts_0` / `_1` | The host / namespace / pod / container / process tab counts of each service on its own |
 | `workload_scope_summary_0` / `_1` | Precomputed grouped rows for coarse scopes |
 | `workload_snapshot_0` / `_1` | Denormalized host × container × process flatten — **defined but not currently populated or read** |
-| `workload_snapshot`, `workload_scope_summary`, `workload_tab_counts` | The views readers query; re-pointed on each swap |
+| `workload_snapshot`, `workload_scope_summary`, `workload_tab_counts`, `workload_service_tab_counts` | The views readers query; re-pointed on each swap |
 
 Each object has two physical generations. `refresh_workload_snapshot()` rebuilds
 the inactive generation, then re-points the views and flips
@@ -349,8 +350,16 @@ a lock convoy.
 |---|---|
 | Unfiltered, scope `service` / `namespace` / `pod` | Precomputed `workload_scope_summary` |
 | Tab counts, unfiltered | Precomputed `workload_tab_counts` |
-| Unfiltered, scope `host` / `container` / `process` | Live query |
-| Any filtered request | Live query |
+| Service filter only, scope `service` / `namespace` / `pod` | Precomputed `workload_scope_summary`, restricted to the matching services |
+| Tab counts, service filter only | Sum of the matching services' rows in `workload_service_tab_counts` |
+| Unfiltered or service filter only, scope `host` / `container` / `process` | Live query |
+| Any other filter | Live query |
+
+A service filter (with or without `exact_match`) selects whole services, and every
+tab count is keyed by service, so the counts of a set of services are the sums of
+their own counts and their grouped rows are the unfiltered ones. The response's
+`active_hosts` is then the sum of the host counts, which counts a hostname that
+beats under two matching services twice.
 
 The store is rebuilt every `GPROFILER_WORKLOAD_SNAPSHOT_REFRESH_MINUTES` minutes
 (default 1) by the periodic-tasks worker, guarded by both
@@ -481,6 +490,8 @@ The same page also supports:
   second confirmation, and one above `MAX_START_REQUEST_HOSTS` cannot be
   submitted
 - reuse of the existing bulk start/stop workflow
+- a background refresh 30 seconds after each response, held while the browser
+  tab is hidden and run when it is shown again
 
 ## Freshness Rules
 
@@ -727,9 +738,16 @@ window referenced below is the active-host heartbeat window
 - **AT-S23 — Fallback when unbuilt.** *Given* the store has never been built,
   *When* an unfiltered request is served, *Then* the endpoint falls back to the
   live path and returns correct results.
-- **AT-S24 — Filtered reads bypass precompute.** *Given* any filter is supplied,
-  *When* the request is served, *Then* the live path is used and results reflect
-  inventory as of the freshness window, not the last build.
+- **AT-S24 — Filtered reads bypass precompute.** *Given* any filter other than a
+  service filter is supplied, *When* the request is served, *Then* the live path
+  is used and results reflect inventory as of the freshness window, not the last
+  build.
+- **AT-S26 — Service-only filters read the store.** *Given* the store is built
+  and the only filter is a service name, *When* the request is served, *Then* its
+  tab counts and its `service` / `namespace` / `pod` rows come from the store and
+  equal what the live path returns for the same inventory (apart from the
+  representative container / process fields, as for unfiltered reads), and the
+  live path is used while the store is missing or not yet built.
 - **AT-S25 — Concurrent refresh is skipped.** *Given* a refresh is already
   running, *When* the periodic task fires again, *Then* the second invocation
   exits without queueing behind the first.
@@ -746,8 +764,10 @@ window referenced below is the active-host heartbeat window
 - **Beats can be dropped under backpressure.** Buffer overflow drops the beat.
   This is safe only because the freshness window is far larger than the beat
   interval.
-- **Two staleness sources for unfiltered reads.** The freshness window plus the
-  precompute build interval, so an unfiltered tab can lag a filtered one.
+- **Two staleness sources for unfiltered and service-filtered reads.** The
+  freshness window plus the precompute build interval, so their tab counts can lag
+  the live Hosts / Containers / Processes rows shown with them, and a tab served
+  from the store can lag one filtered by anything else.
 - **`workload` scope has no corresponding tab.** It is resolvable as a target
   scope but not listed as a `workload_status` scope.
 - **Layer 1 snapshot is unused.** `workload_snapshot_0/1` exist but are neither
