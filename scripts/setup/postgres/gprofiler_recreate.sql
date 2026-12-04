@@ -988,11 +988,26 @@ CREATE TABLE IF NOT EXISTS workload_tab_counts_1 (
     count bigint NOT NULL
 );
 
+-- ----------------------------------------------- Layer 2: per-service tab counts
+-- The tab counts of each service on its own (see migrations/add_workload_service_tab_counts.sql).
+-- Every tab count is keyed by service, so the counts of a request filtered to a set of
+-- services are the sums of their rows.
+CREATE TABLE IF NOT EXISTS workload_service_tab_counts_0 (
+    service_name text PRIMARY KEY,
+    host bigint NOT NULL,
+    namespace bigint NOT NULL,
+    pod bigint NOT NULL,
+    container bigint NOT NULL,
+    process bigint NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workload_service_tab_counts_1 (LIKE workload_service_tab_counts_0 INCLUDING ALL);
+
 -- --------------------------------------------------------------- read-side views
 -- Point at generation 0 initially; the refresh worker re-points these on swap.
 CREATE OR REPLACE VIEW workload_snapshot AS SELECT * FROM workload_snapshot_0;
 CREATE OR REPLACE VIEW workload_scope_summary AS SELECT * FROM workload_scope_summary_0;
 CREATE OR REPLACE VIEW workload_tab_counts AS SELECT * FROM workload_tab_counts_0;
+CREATE OR REPLACE VIEW workload_service_tab_counts AS SELECT * FROM workload_service_tab_counts_0;
 
 -- Cheaper workload_status refresh.
 --
@@ -1032,6 +1047,7 @@ DECLARE
     new_gen  smallint;
     sum_tbl  text;
     cnt_tbl  text;
+    svc_tbl  text;
     t0       timestamptz := clock_timestamp();
     sum_cols text := 'scope, sort_seq, row_id, service_name, hostname, namespace, pod_name, container_name,'
                   || 'host_count, namespace_count, pod_count, container_count, process_count, pids,'
@@ -1049,9 +1065,11 @@ BEGIN
     new_gen := 1 - cur_gen;
     sum_tbl := 'workload_scope_summary_' || new_gen;
     cnt_tbl := 'workload_tab_counts_'    || new_gen;
+    svc_tbl := 'workload_service_tab_counts_' || new_gen;
 
     EXECUTE format('TRUNCATE %I', sum_tbl);
     EXECUTE format('TRUNCATE %I', cnt_tbl);
+    EXECUTE format('TRUNCATE %I', svc_tbl);
 
     -- Fresh hosts with their command (ProfilingCommands is unique per host and
     -- service). recency ranks hosts newest beat first; a group's l_* columns come
@@ -1275,12 +1293,30 @@ BEGIN
         SELECT 'process', COALESCE(SUM(d), 0) FROM wl_proc WHERE kind = 'host'
     $f$, cnt_tbl, sum_tbl);
 
+    -- The same counts per service, from the same sources: their sum over all services
+    -- is the tab counts above (service and active_hosts aside, which a reader derives
+    -- from the number of rows and the host counts).
+    EXECUTE format($f$
+        INSERT INTO %1$I (service_name, host, namespace, pod, container, process)
+        SELECT s.service_name, h.n, COALESCE(ns.n, 0), COALESCE(g.pods, 0), COALESCE(g.containers, 0), COALESCE(p.n, 0)
+        FROM wl_svc s
+        JOIN (SELECT svc_id, COUNT(*) AS n FROM wl_fresh GROUP BY svc_id) h ON h.svc_id = s.svc_id
+        LEFT JOIN (SELECT svc_id, COUNT(*) AS n FROM wl_ns_hosts GROUP BY svc_id) ns ON ns.svc_id = s.svc_id
+        LEFT JOIN (SELECT svc_id, COUNT(pod_name) AS pods, SUM(host_container_count) AS containers
+                   FROM wl_grp GROUP BY svc_id) g ON g.svc_id = s.svc_id
+        LEFT JOIN (SELECT f.svc_id, SUM(pr.d) AS n
+                   FROM wl_proc pr JOIN wl_fresh f ON f.host_id = pr.host_id
+                   WHERE pr.kind = 'host'
+                   GROUP BY f.svc_id) p ON p.svc_id = s.svc_id
+    $f$, svc_tbl);
+
     DROP TABLE wl_fresh, wl_svc, wl_cont, wl_grp, wl_names, wl_ns_hosts, wl_proc, wl_pod, wl_pod_recount;
     EXECUTE format('ANALYZE %I', sum_tbl);
 
     -- Atomic swap of the read-side views + flip the pointer, in this transaction.
     EXECUTE format('CREATE OR REPLACE VIEW workload_scope_summary AS SELECT * FROM %I', sum_tbl);
     EXECUTE format('CREATE OR REPLACE VIEW workload_tab_counts AS SELECT * FROM %I', cnt_tbl);
+    EXECUTE format('CREATE OR REPLACE VIEW workload_service_tab_counts AS SELECT * FROM %I', svc_tbl);
 
     UPDATE workload_snapshot_meta
     SET active_generation = new_gen,

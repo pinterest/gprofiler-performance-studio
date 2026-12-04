@@ -24,6 +24,7 @@ import { ICONS_NAMES } from '../common/icon/iconsData';
 import MuiTable from '../common/dataDisplay/table/MuiTable';
 import ProfilingHeader from './header/ProfilingHeader';
 import ProfilingTopPanel from './header/ProfilingTopPanel';
+import { createAutoRefresh } from './profilingAutoRefresh.mjs';
 import { errorMessageFromResponse, hostCountLabel, INITIAL_DRY_RUN, summarizeDryRun } from './profilingDryRun.mjs';
 import { buildProfilingRequests } from './profilingRequestBuilder.mjs';
 
@@ -55,7 +56,6 @@ const EMPTY_FILTERS = {
 };
 
 const DEFAULT_PAGE_SIZE = 50;
-const AUTO_REFRESH_INTERVAL_MS = 30000;
 
 // DataGrid column field (camelCase) -> backend sort_by key (snake_case). Only
 // mapped fields are sent; anything else is ignored (backend also whitelists).
@@ -353,10 +353,13 @@ const ProfilingStatusPage = () => {
     const sortRef = useRef([]);
     // Monotonic request id so a slow response for a stale page/scope is dropped.
     const requestSeq = useRef(0);
-    // Timer for the periodic background refresh. It is always cleared and
-    // rescheduled by fetchProfilingStatus itself, so it can never fire concurrently
-    // with (or duplicate) a manual fetch.
-    const autoRefreshTimeoutRef = useRef(null);
+    // The periodic background refresh. It is always cancelled and rescheduled by
+    // fetchProfilingStatus itself, so it can never fire concurrently with (or
+    // duplicate) a manual fetch.
+    const autoRefreshRef = useRef(null);
+    if (autoRefreshRef.current === null) {
+        autoRefreshRef.current = createAutoRefresh({ isHidden: () => document.hidden });
+    }
     // The query string of the last history.replace we triggered ourselves, so the
     // location-sync effect below can tell that apart from a real external navigation
     // (deep link, browser back/forward) and avoid double-fetching for our own updates.
@@ -459,9 +462,7 @@ const ProfilingStatusPage = () => {
 
         // Cancel any pending background refresh so it can never fire concurrently with
         // this fetch (manual or auto); the next refresh is (re)scheduled once this settles.
-        if (autoRefreshTimeoutRef.current) {
-            clearTimeout(autoRefreshTimeoutRef.current);
-        }
+        autoRefreshRef.current.cancel();
 
         const seq = ++requestSeq.current;
         fetch(`${DATA_URLS.GET_PROFILING_WORKLOAD_STATUS}?${params.toString()}`)
@@ -482,9 +483,7 @@ const ProfilingStatusPage = () => {
                 // Only the request that is still current gets to schedule the next
                 // background refresh, using the filters/scope it just displayed.
                 if (seq === requestSeq.current) {
-                    autoRefreshTimeoutRef.current = setTimeout(() => {
-                        fetchProfilingStatus(filterParams, scope);
-                    }, AUTO_REFRESH_INTERVAL_MS);
+                    autoRefreshRef.current.schedule(() => fetchProfilingStatus(filterParams, scope));
                 }
             });
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -565,11 +564,14 @@ const ProfilingStatusPage = () => {
 
     useEffect(() => {
         // fetchProfilingStatus reschedules itself after every call (see above); this
-        // only needs to cancel a pending timer if the page unmounts mid-cycle.
+        // runs a refresh held back while the tab was hidden, and cancels a pending one
+        // if the page unmounts mid-cycle.
+        const autoRefresh = autoRefreshRef.current;
+        const onVisibilityChange = () => autoRefresh.resume();
+        document.addEventListener('visibilitychange', onVisibilityChange);
         return () => {
-            if (autoRefreshTimeoutRef.current) {
-                clearTimeout(autoRefreshTimeoutRef.current);
-            }
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            autoRefresh.cancel();
         };
     }, []);
 
