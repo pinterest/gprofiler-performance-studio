@@ -26,6 +26,7 @@ _SRC_ROOT = Path(__file__).resolve().parents[3]
 _HW_PATH = _SRC_ROOT / "gprofiler-dev" / "gprofiler_dev" / "heartbeat_writer.py"
 
 _spec = importlib.util.spec_from_file_location("heartbeat_writer_under_test", _HW_PATH)
+assert _spec is not None and _spec.loader is not None
 heartbeat_writer = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(heartbeat_writer)
 

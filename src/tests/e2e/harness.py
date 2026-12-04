@@ -8,12 +8,13 @@ host against nginx (E2E_BASE_URL=https://localhost:4433 with basic auth).
 Everything is keyed on unique service/host names per test, so runs are isolated
 from each other and from any real agent reporting into the same stack.
 """
+
 from __future__ import annotations
 
 import os
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 import urllib3
@@ -36,23 +37,23 @@ class Client:
         self.base = os.environ.get("E2E_BASE_URL", "http://webapp").rstrip("/")
         user = os.environ.get("E2E_BASIC_AUTH_USER")
         password = os.environ.get("E2E_BASIC_AUTH_PASSWORD")
-        self.auth = (user, password) if user else None
+        auth: Optional[Tuple[str, str]] = None
+        if user is not None and password is not None:
+            auth = (user, password)
+        self.auth = auth
         self.session = requests.Session()
 
     def post(self, path: str, payload: Dict[str, Any]) -> requests.Response:
-        return self.session.post(
-            self.base + path, json=payload, auth=self.auth, verify=False, timeout=30
-        )
+        return self.session.post(self.base + path, json=payload, auth=self.auth, verify=False, timeout=30)
 
     def get(self, path: str, params: Optional[Dict[str, Any]] = None) -> requests.Response:
-        return self.session.get(
-            self.base + path, params=params, auth=self.auth, verify=False, timeout=30
-        )
+        return self.session.get(self.base + path, params=params, auth=self.auth, verify=False, timeout=30)
 
 
 # --------------------------------------------------------------------------- #
 # Payload builders
 # --------------------------------------------------------------------------- #
+
 
 def unique(prefix: str) -> str:
     return f"{prefix}-{uuid.uuid4().hex[:8]}"
@@ -117,6 +118,7 @@ def heartbeat_payload(
 # --------------------------------------------------------------------------- #
 # API calls
 # --------------------------------------------------------------------------- #
+
 
 def send_heartbeat(client: Client, **kwargs: Any) -> Dict[str, Any]:
     resp = client.post(HEARTBEAT, heartbeat_payload(**kwargs))

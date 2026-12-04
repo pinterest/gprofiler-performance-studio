@@ -14,8 +14,8 @@
 # limitations under the License.
 #
 
-from datetime import datetime
 import logging
+from datetime import datetime
 
 import anyio
 from backend import config, routers
@@ -64,9 +64,9 @@ async def startup_event():
         server_url=config.METRICS_AGENT_URL,
         service_name=config.METRICS_SERVICE_NAME,
         sli_metric_uuid=config.METRICS_SLI_UUID,
-        enabled=config.METRICS_ENABLED
+        enabled=config.METRICS_ENABLED,
     )
-    
+
     # Log initialization status
     publisher = MetricsPublisher.get_instance()
     if publisher:

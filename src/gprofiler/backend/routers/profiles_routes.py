@@ -19,16 +19,16 @@ import json
 import os
 import random
 from logging import getLogger
-from typing import Union
+from typing import List, Union
 
 import boto3
 from backend import config
 from backend.models.profiles_models import AgentData, ProfileResponse
 from backend.utils.metrics_publisher import (
-    MetricsPublisher,
-    RESPONSE_TYPE_SUCCESS,
     RESPONSE_TYPE_FAILURE,
     RESPONSE_TYPE_IGNORED_FAILURE,
+    RESPONSE_TYPE_SUCCESS,
+    MetricsPublisher,
 )
 from backend.utils.profiles_utils import GzipRoute, get_profile_file_name
 from botocore.config import Config
@@ -36,7 +36,7 @@ from cmp_version import VersionString
 from fastapi import APIRouter, Header, HTTPException, Request
 from gprofiler_dev import get_s3_profile_dal
 from gprofiler_dev.api_key import get_service_by_api_key
-from gprofiler_dev.client_handler import ClientHandler 
+from gprofiler_dev.client_handler import ClientHandler
 from gprofiler_dev.postgres.db_manager import DBManager
 from gprofiler_dev.postgres.schemas import AgentMetadata, GetServiceResponse
 from gprofiler_dev.profiles_utils import get_gprofiler_metadata_utils, get_gprofiler_utils, put_nowait_dropping
@@ -60,15 +60,15 @@ def new_profile_v2(
     gprofiler_service_name: str = Header(...),
 ):
     hostname = "unknown"
-    
+
     try:
         service_name, token_id = get_service_by_api_key(gprofiler_api_key, gprofiler_service_name)
         if not service_name:
             # Client error - authentication failed (invalid API key or service name)
             MetricsPublisher.get_instance().send_sli_metric(
                 response_type=RESPONSE_TYPE_IGNORED_FAILURE,
-                method_name='profile_upload',
-                extra_tags={'reason': 'authentication_failed'}
+                method_name="profile_upload",
+                extra_tags={"reason": "authentication_failed"},
             )
             raise HTTPException(400, {"message": f"Invalid {config.GPROFILER_SERVICE_NAME} header"})
 
@@ -159,14 +159,14 @@ def new_profile_v2(
                 raise HTTPException(400, {"message": error_msg})
 
             tags.append(f"{HOSTNAME_KEY}:{hostname}")
-        except Exception as e:
+        except Exception:
             exception_msg = "Failed to parse v2 metadata"
             logger.exception(exception_msg)
             # Client error - invalid metadata format
             MetricsPublisher.get_instance().send_sli_metric(
                 response_type=RESPONSE_TYPE_IGNORED_FAILURE,
-                method_name='profile_upload',
-                extra_tags={'reason': 'invalid_metadata', 'hostname': hostname}
+                method_name="profile_upload",
+                extra_tags={"reason": "invalid_metadata", "hostname": hostname},
             )
             raise HTTPException(400, {"message": exception_msg})
 
@@ -184,15 +184,15 @@ def new_profile_v2(
         profile_file_size = len(profile_data)
         compressed_profile = gzip.compress(profile_data)
         compressed_profile_file_size = len(compressed_profile)
-        
+
         try:
             client_handler.write_file(profile_file_path, compressed_profile)
         except Exception as s3_error:
             logger.error(f"Failed to write profile to S3: {s3_error}")
             MetricsPublisher.get_instance().send_sli_metric(
                 response_type=RESPONSE_TYPE_FAILURE,
-                method_name='profile_upload',
-                extra_tags={'reason': 's3_upload_failed', 'service': service_name}
+                method_name="profile_upload",
+                extra_tags={"reason": "s3_upload_failed", "service": service_name},
             )
             raise HTTPException(500, {"message": "Failed to store profile data"})
 
@@ -225,8 +225,8 @@ def new_profile_v2(
                 logger.error(f"Failed to send message to SQS: {sqs_error}")
                 MetricsPublisher.get_instance().send_sli_metric(
                     response_type=RESPONSE_TYPE_FAILURE,
-                    method_name='profile_upload',
-                    extra_tags={'reason': 'sqs_send_failed', 'service': service_name}
+                    method_name="profile_upload",
+                    extra_tags={"reason": "sqs_send_failed", "service": service_name},
                 )
                 raise HTTPException(500, {"message": "Failed to process profile upload"})
         else:
@@ -236,8 +236,8 @@ def new_profile_v2(
         # Client error - missing parameter
         MetricsPublisher.get_instance().send_sli_metric(
             response_type=RESPONSE_TYPE_IGNORED_FAILURE,
-            method_name='profile_upload',
-            extra_tags={'reason': 'missing_parameter', 'parameter': str(key_error)}
+            method_name="profile_upload",
+            extra_tags={"reason": "missing_parameter", "parameter": str(key_error)},
         )
         raise HTTPException(400, {"message": f"Missing parameter {key_error}"})
     except HTTPException:
@@ -247,11 +247,9 @@ def new_profile_v2(
     except Exception as e:
         # Server error - counts against SLO
         MetricsPublisher.get_instance().send_sli_metric(
-            response_type=RESPONSE_TYPE_FAILURE,
-            method_name='profile_upload',
-            extra_tags={'error': type(e).__name__}
+            response_type=RESPONSE_TYPE_FAILURE, method_name="profile_upload", extra_tags={"error": type(e).__name__}
         )
-        
+
         if os.path.exists(".debug"):
             import sys
             import traceback
@@ -273,16 +271,16 @@ def new_profile_v2(
             # Server error - counts against SLO
             MetricsPublisher.get_instance().send_sli_metric(
                 response_type=RESPONSE_TYPE_FAILURE,
-                method_name='profile_upload',
-                extra_tags={'reason': 'service_registration_failed'}
+                method_name="profile_upload",
+                extra_tags={"reason": "service_registration_failed"},
             )
             raise HTTPException(400, {"message": "Failed to register the new service"})
-    
+
     # Success - profile uploaded and processed successfully
     MetricsPublisher.get_instance().send_sli_metric(
         response_type=RESPONSE_TYPE_SUCCESS,
-        method_name='profile_upload',
-        extra_tags={'service': service_name, 'hostname': hostname}
+        method_name="profile_upload",
+        extra_tags={"service": service_name, "hostname": hostname},
     )
-    
+
     return ProfileResponse(message="ok", gpid=int(gpid))

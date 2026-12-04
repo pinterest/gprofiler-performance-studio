@@ -51,8 +51,14 @@ def _container(container_id: str, name: str, processes: List[Dict[str, Any]], **
 _OMIT = object()
 
 
-def _send(heartbeat_url: str, credentials: Dict[str, str], hostname: str, service: str,
-          containers: Any = _OMIT, inventory_digest: Any = _OMIT) -> Dict[str, Any]:
+def _send(
+    heartbeat_url: str,
+    credentials: Dict[str, str],
+    hostname: str,
+    service: str,
+    containers: Any = _OMIT,
+    inventory_digest: Any = _OMIT,
+) -> Dict[str, Any]:
     """POST one heartbeat. ``containers`` / ``inventory_digest`` left at the default are
     omitted from the body entirely (an older agent, or a digest-only beat)."""
     body = {
@@ -157,7 +163,9 @@ def test_stable_inventory_is_not_rewritten(heartbeat_url, credentials, postgres_
     processes_first = _processes(postgres_connection, hostname, service)
     assert [c["container_id"] for c in containers_first] == ["cid-a", "cid-b"]
     assert [(p["container_id"], p["pid"]) for p in processes_first] == [
-        ("cid-a", 11), ("cid-a", 22), ("cid-b", 33),
+        ("cid-a", 11),
+        ("cid-a", 22),
+        ("cid-b", 33),
     ]
 
     # Second identical beat: nothing should be physically rewritten.
@@ -201,7 +209,10 @@ def test_removed_container_is_pruned(heartbeat_url, credentials, postgres_connec
     """A container that stops being reported is deleted along with its processes."""
     hostname, service = host_service
     _send(
-        heartbeat_url, credentials, hostname, service,
+        heartbeat_url,
+        credentials,
+        hostname,
+        service,
         containers=[
             _container("cid-a", "app", [{"pid": 11, "process_name": "java"}]),
             _container("cid-b", "sidecar", [{"pid": 33, "process_name": "envoy"}]),
@@ -212,7 +223,10 @@ def test_removed_container_is_pruned(heartbeat_url, credentials, postgres_connec
 
     # Drop cid-b.
     _send(
-        heartbeat_url, credentials, hostname, service,
+        heartbeat_url,
+        credentials,
+        hostname,
+        service,
         containers=[_container("cid-a", "app", [{"pid": 11, "process_name": "java"}])],
     )
     _settle()
@@ -224,7 +238,10 @@ def test_null_container_id_is_skipped(heartbeat_url, credentials, postgres_conne
     """Entries without a container_id are not stored (containerized-only model)."""
     hostname, service = host_service
     _send(
-        heartbeat_url, credentials, hostname, service,
+        heartbeat_url,
+        credentials,
+        hostname,
+        service,
         containers=[
             _container("cid-a", "app", [{"pid": 11, "process_name": "java"}]),
             _container(None, "bare", [{"pid": 99, "process_name": "systemd"}]),
@@ -248,12 +265,14 @@ def test_null_container_id_is_skipped(heartbeat_url, credentials, postgres_conne
 def _digest(containers: List[Dict[str, Any]]) -> str:
     # Same canonical form as gprofiler_dev.heartbeat_inventory (imported by path so this
     # file stays runnable from the tests image, which does not install gprofiler_dev).
-    import hashlib
     import importlib.util
     import pathlib
 
-    module_path = pathlib.Path(__file__).resolve().parents[3] / "gprofiler-dev" / "gprofiler_dev" / "heartbeat_inventory.py"
+    module_path = (
+        pathlib.Path(__file__).resolve().parents[3] / "gprofiler-dev" / "gprofiler_dev" / "heartbeat_inventory.py"
+    )
     spec = importlib.util.spec_from_file_location("heartbeat_inventory", module_path)
+    assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.inventory_digest(containers)
@@ -279,7 +298,9 @@ def test_older_agent_gets_no_need_inventory_answer(heartbeat_url, credentials, p
 def test_digest_only_beats_once_inventory_is_held(heartbeat_url, credentials, postgres_connection, host_service):
     """need_inventory flips to False once the inventory is committed; digest-only beats then cost no inventory writes."""
     hostname, service = host_service
-    containers = [_container("cid-a", "app", [{"pid": 11, "process_name": "java"}, {"pid": 22, "process_name": "python"}])]
+    containers = [
+        _container("cid-a", "app", [{"pid": 11, "process_name": "java"}, {"pid": 22, "process_name": "python"}])
+    ]
     digest = _digest(containers)
 
     # First beat: the row is not committed yet (async writer) -> keep sending.
@@ -305,7 +326,10 @@ def test_changed_digest_is_asked_for_and_then_synced(heartbeat_url, credentials,
     """A digest-only beat with a new digest is answered need_inventory=True and changes nothing until the inventory arrives."""
     hostname, service = host_service
     old = [_container("cid-a", "app", [{"pid": 11, "process_name": "java"}])]
-    new = [_container("cid-a", "app", [{"pid": 11, "process_name": "java"}]), _container("cid-b", "sidecar", [{"pid": 33, "process_name": "envoy"}])]
+    new = [
+        _container("cid-a", "app", [{"pid": 11, "process_name": "java"}]),
+        _container("cid-b", "sidecar", [{"pid": 33, "process_name": "envoy"}]),
+    ]
 
     _send(heartbeat_url, credentials, hostname, service, containers=old, inventory_digest=_digest(old))
     _settle()
@@ -320,7 +344,9 @@ def test_changed_digest_is_asked_for_and_then_synced(heartbeat_url, credentials,
     _settle()
     assert _stored_digest(postgres_connection, hostname, service) == _digest(new)
     assert {c["container_id"] for c in _containers(postgres_connection, hostname, service)} == {"cid-a", "cid-b"}
-    assert _send(heartbeat_url, credentials, hostname, service, inventory_digest=_digest(new))["need_inventory"] is False
+    assert (
+        _send(heartbeat_url, credentials, hostname, service, inventory_digest=_digest(new))["need_inventory"] is False
+    )
 
 
 def test_agent_digest_disagreement_keeps_asking(heartbeat_url, credentials, postgres_connection, host_service):
@@ -328,8 +354,17 @@ def test_agent_digest_disagreement_keeps_asking(heartbeat_url, credentials, post
     hostname, service = host_service
     containers = [_container("cid-a", "app", [{"pid": 11, "process_name": "java"}])]
 
-    _send(heartbeat_url, credentials, hostname, service, containers=containers, inventory_digest="not-the-canonical-digest")
+    _send(
+        heartbeat_url,
+        credentials,
+        hostname,
+        service,
+        containers=containers,
+        inventory_digest="not-the-canonical-digest",
+    )
     _settle()
     assert _stored_digest(postgres_connection, hostname, service) == _digest(containers)
     response = _send(heartbeat_url, credentials, hostname, service, inventory_digest="not-the-canonical-digest")
-    assert response["need_inventory"] is True  # safe degradation: same traffic as an older agent, never silent data loss
+    assert (
+        response["need_inventory"] is True
+    )  # safe degradation: same traffic as an older agent, never silent data loss

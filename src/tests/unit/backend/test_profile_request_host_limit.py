@@ -6,6 +6,8 @@ run in-process with the database and Slack stubbed out:
     PYTHONPATH=src/gprofiler:src/gprofiler-dev pytest src/tests/unit/backend/test_profile_request_host_limit.py
 """
 
+from typing import Any, Dict, List
+
 import pytest
 from backend.routers import metrics_routes
 from fastapi import FastAPI
@@ -13,11 +15,11 @@ from fastapi.testclient import TestClient
 
 
 class FakeDB:
-    hosts_by_service = {}
-    resolve_calls = []
-    saved_requests = []
-    start_commands = []
-    stop_commands = []
+    hosts_by_service: Dict[str, List[str]] = {}
+    resolve_calls: List[str] = []
+    saved_requests: List[Dict[str, Any]] = []
+    start_commands: List[Dict[str, Any]] = []
+    stop_commands: List[Dict[str, Any]] = []
 
     def resolve_workload_targets(self, service_name, target_scope, target_entities):
         self.resolve_calls.append(service_name)

@@ -11,15 +11,15 @@ Bring the stack up first (see deploy/Makefile.e2e), then:
     E2E_BASE_URL=https://localhost:4433 E2E_BASIC_AUTH_USER=admin \
       E2E_BASIC_AUTH_PASSWORD=admin pytest -q src/tests/e2e
 """
+
 import json
 
 import harness as h
-import pytest
-
 
 # --------------------------------------------------------------------------- #
 # Inventory & status views (AT-S1 .. AT-S4)
 # --------------------------------------------------------------------------- #
+
 
 def test_at_s1_heartbeat_populates_inventory(client):
     """AT-S1: a fresh heartbeat shows up as a host row in workload_status."""
@@ -110,6 +110,7 @@ def test_at_s4_freshness_filtering(client):
 # --------------------------------------------------------------------------- #
 # Resolution & command creation (AT-S5 .. AT-S9)
 # --------------------------------------------------------------------------- #
+
 
 def test_at_s5_host_level_start(client):
     """AT-S5: a host-scope start yields a start command returned to that host."""
@@ -220,12 +221,11 @@ def test_at_s9_pmu_validation_rejects_unsupported_events(client):
 # Continuous service subscriptions & auto-enrollment (AT-S10 .. AT-S13)
 # --------------------------------------------------------------------------- #
 
+
 def _subscribe_service(client, service, seed_host):
     """Create an active service-wide continuous subscription."""
     h.send_heartbeat(client, hostname=seed_host, service_name=service)
-    resp = h.submit(
-        client, h.start_request(service, target_scope="service", continuous=True)
-    )
+    resp = h.submit(client, h.start_request(service, target_scope="service", continuous=True))
     assert resp.status_code == 200, resp.text
 
 
@@ -254,9 +254,7 @@ def test_at_s12_stop_deactivates_subscription(client):
     seed, newcomer = h.unique("host"), h.unique("host")
     _subscribe_service(client, service, seed)
 
-    resp = h.submit(
-        client, h.stop_request(service, target_scope="service", stop_level="host")
-    )
+    resp = h.submit(client, h.stop_request(service, target_scope="service", stop_level="host"))
     assert resp.status_code == 200, resp.text
 
     beat = h.send_heartbeat(client, hostname=newcomer, service_name=service)
@@ -281,6 +279,7 @@ def test_at_s13_existing_command_preserved(client):
 # --------------------------------------------------------------------------- #
 # Compatibility & failure handling (AT-S14 .. AT-S15)
 # --------------------------------------------------------------------------- #
+
 
 def test_at_s14_legacy_heartbeat(client):
     """AT-S14: a heartbeat with no workload fields still yields host status + host commands."""
@@ -329,6 +328,7 @@ def test_at_s15_partial_inventory(client):
 # --------------------------------------------------------------------------- #
 # Pagination & server-side sorting (AT-S16 .. AT-S17)
 # --------------------------------------------------------------------------- #
+
 
 def test_at_s16_host_scope_pagination(client):
     """AT-S16: host scope is paginated; pages are disjoint and total_count is the full match."""

@@ -7,6 +7,7 @@ Unit tests for /api/trace_reports, run in-process with S3 stubbed out:
 
 import gzip
 import json
+from typing import Dict
 
 import pytest
 from backend.routers import trace_reports_routes
@@ -18,7 +19,7 @@ GOOD = "web-home/20261107T2100Z.html"
 
 
 class FakeS3:
-    objects = {}
+    objects: Dict[str, bytes] = {}
 
     def __init__(self, logger):
         pass

@@ -204,8 +204,9 @@ class ZipkinES:
 
     def search(self, index: str, body: Dict[str, Any]) -> Dict[str, Any]:
         hdrs = {"Content-Type": "application/json"}
-        if self._creds():
-            hdrs["Authorization"] = self._auth
+        auth = self._creds()
+        if auth:
+            hdrs["Authorization"] = auth
         req = urllib.request.Request(
             f"{self.cfg.es_url}/{index}/_search?ignore_unavailable=true", data=json.dumps(body).encode(), headers=hdrs
         )
@@ -416,7 +417,8 @@ class Node:
     )
 
     def __init__(self, s: Dict[str, Any], cluster_tags: List[str], host_tag: Optional[str] = None):
-        self.id = s.get("id") or s.get("spanId")
+        raw_id = s.get("id") or s.get("spanId")
+        self.id = raw_id if isinstance(raw_id, str) else ""
         self.kind = (s.get("kind") or "LOCAL").upper()
         self.parent_id = s.get("parentId")
         self.service = (s.get("localEndpoint") or {}).get("serviceName") or s.get("service") or "?"
@@ -430,7 +432,7 @@ class Node:
         self.eff_start = self.start
         self.skew_us = 0  # clock-skew correction applied to this span (and its subtree), us
         self.members: Optional[List[Tuple[int, int]]] = None  # grouped leaf siblings: their intervals
-        self.cluster = None
+        self.cluster: Optional[str] = None
         if self.kind == "SERVER":
             self.cluster = next((self.tags[t] for t in cluster_tags if self.tags.get(t)), None)
         self.host = self.tags.get(host_tag) if host_tag and self.kind == "SERVER" else None
@@ -624,11 +626,12 @@ def build_tree(
         reparent(root, [])
 
     if group_services:
+        services = group_services
 
         def group(n: Node) -> None:
             buckets: Dict[Tuple[str, str], List[Node]] = defaultdict(list)
             for c in n.children:
-                if not c.children and c.service in group_services and c.members is None:
+                if not c.children and c.service in services and c.members is None:
                     buckets[(c.service, c.name)].append(c)
             for (svc, name), leaves in buckets.items():
                 if len(leaves) < 3:
@@ -944,7 +947,7 @@ def rank_clusters(nodes: List[Node], parents: Dict[int, Node], min_minutes: int)
         up = parents.get(id(n))  # nearest clustered ancestor of a different cluster
         while up is not None and (not up.cluster or up.cluster == n.cluster):
             up = parents.get(id(up))
-        if up is not None:
+        if up is not None and up.cluster:
             down[up.cluster].append(iv)
     for cl, a in agg.items():
         mine = merge_intervals(own[cl])
@@ -954,12 +957,12 @@ def rank_clusters(nodes: List[Node], parents: Dict[int, Node], min_minutes: int)
     for n in nodes:
         if n.cluster or not (n.fq_class or n.op_key):
             continue
-        cl = owning_cluster(n, parents)
-        if cl in agg:
+        owner = owning_cluster(n, parents)
+        if owner is not None and owner in agg:
             if n.fq_class:
-                agg[cl]["classes"].add(n.fq_class)
-            else:
-                agg[cl]["op_keys"].add(n.op_key)
+                agg[owner]["classes"].add(n.fq_class)
+            elif n.op_key:
+                agg[owner]["op_keys"].add(n.op_key)
     out = sorted(agg.values(), key=lambda a: -a["excl_ms"])
     for a in out:
         a["window"] = profile_window(a["start"], a["end"], min_minutes)
@@ -1042,7 +1045,8 @@ def to_flame(
         if n.fq_class:
             d.update({"cls": n.fq_class, "cls_case": n.class_case, "search": search})
         elif n.op_key:
-            d.update({"op": n.op_key, "search": op_search_regex(n.op_key, n.op_alt)})
+            search_ops = tuple(op for op in (n.op_key, n.op_alt) if op)
+            d.update({"op": n.op_key, "search": op_search_regex(*search_ops)})
             if n.op_alt:
                 d["op_alt"] = n.op_alt
     return d
@@ -1569,6 +1573,8 @@ def render(
             print(f"  warning: root stats unavailable ({str(ex)[:200]})", file=sys.stderr)
         if pct:
             # Typical traces: roots within ±SAMPLE_BAND of the percentile, not the slowest ones.
+            if stats is None:
+                raise LookupError("root stats unavailable")
             target = stats[f"p{pct}_ms"]
             min_ms, max_ms = int(target * (1 - SAMPLE_BAND)), min(max_ms, int(target * (1 + SAMPLE_BAND)) + 1)
         # Few roots join to backend spans (only sampled requests carry the trace id), so typical
@@ -1643,6 +1649,7 @@ def render(
 
     prof: Dict[str, Any] = {}
     if src and args.embed_hotspots != 0:
+        profile_src = src
         # Clusters with class-named spans are what the symbol join is for: always try them. By default
         # every cluster is tried: under a cut, same-named spans of one service served by two clusters
         # show a profile or not depending on which cluster ranked inside it.
@@ -1663,7 +1670,7 @@ def render(
 
         def fetch(target: str, s: dt.datetime, e: dt.datetime) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
             try:
-                return fetch_profile(src, target, s, e)
+                return fetch_profile(profile_src, target, s, e)
             except Exception as ex:  # noqa: BLE001
                 return "error", None, str(ex)[:200]
 
@@ -1809,19 +1816,19 @@ def render(
     if agg_rows:
         print(f"\nacross {agg_n} joined {root_label} traces (mean exclusive ms per trace):")
         print(f"{'cluster':<48}{'mean excl':>10}{'traces':>8}  profile")
-        for r in agg_rows[:15]:
-            px = proxy_cluster(cfg, r["cluster"], profiled) if profiled else None
-            st = "profiled" if r["cluster"] in profiled else (f"proxy={px}" if px else "NOT PROFILED")
+        for agg_row in agg_rows[:15]:
+            px = proxy_cluster(cfg, agg_row["cluster"], profiled) if profiled else None
+            st = "profiled" if agg_row["cluster"] in profiled else (f"proxy={px}" if px else "NOT PROFILED")
             print(
-                f"{r['cluster']:<48}{r['mean_excl_ms']:>10.0f}{r['traces']:>5}/{agg_n:<2}  {st}  ops={','.join(r['ops'])}"
+                f"{agg_row['cluster']:<48}{agg_row['mean_excl_ms']:>10.0f}{agg_row['traces']:>5}/{agg_n:<2}  {st}  ops={','.join(agg_row['ops'])}"
             )
     for k, v in prof.items():
         if v.get("outcome") != "ok":
             print(f"\n{k}: profile {v.get('outcome')} {v.get('detail') or ''}")
             continue
         print(f"\n{k}: {v['total_samples']:,} samples, {v['app_pct']}% app code")
-        for t in v["top"][:6]:
-            print(f"   {t['pct']:6.2f}%  {t['frame']}")
+        for top in v["top"][:6]:
+            print(f"   {top['pct']:6.2f}%  {top['frame']}")
         if v["classes"]:
             print("   symbol join (span class -> CPU share in profile):")
             # pair with span wall time
@@ -1845,9 +1852,9 @@ def render(
             print("   symbol join (span method name -> CPU share of same-named frames):")
             wall = defaultdict(list)
             for n in nodes:
-                for k in (n.op_key, n.op_alt):
-                    if k:
-                        wall[k].append(n.dur / 1000)
+                for op_name in (n.op_key, n.op_alt):
+                    if op_name:
+                        wall[op_name].append(n.dur / 1000)
             for op, j in sorted(v["ops"].items(), key=lambda kv: -kv[1]["pct"])[:10]:
                 w = wall.get(op, [])
                 med = sorted(w)[len(w) // 2] if w else 0
