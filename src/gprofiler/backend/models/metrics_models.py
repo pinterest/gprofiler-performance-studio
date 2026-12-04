@@ -150,7 +150,9 @@ class ProfilingRequest(BaseModel):
     @validator("target_scope")
     def validate_target_scope(cls, v):
         if v not in ["host", "service", "namespace", "workload", "pod", "container", "process"]:
-            raise ValueError('target_scope must be one of "host", "service", "namespace", "workload", "pod", "container", or "process"')
+            raise ValueError(
+                'target_scope must be one of "host", "service", "namespace", "workload", "pod", "container", or "process"'
+            )
         return v
 
     @validator("target_hosts")
@@ -222,32 +224,32 @@ class ProfilingResponse(BaseModel):
 
 class BulkProfilingRequest(BaseModel):
     """Model for bulk profiling request parameters"""
-    
+
     requests: List[ProfilingRequest]
     dry_run: Optional[bool] = False
-    
+
     @validator("requests")
     def validate_requests_not_empty(cls, v):
         if len(v) == 0:
             raise ValueError("requests list cannot be empty")
         return v
-    
+
     @root_validator
     def apply_bulk_dry_run(cls, values):
         """Apply bulk-level dry_run to all individual requests, overwriting their dry_run values"""
         bulk_dry_run = values.get("dry_run", False)
         requests = values.get("requests", [])
-        
+
         # Overwrite dry_run for each individual request with the bulk-level dry_run
         for request in requests:
             request.dry_run = bulk_dry_run
-        
+
         return values
 
 
 class BulkProfilingRequestResult(BaseModel):
     """Individual result for a bulk profiling request item"""
-    
+
     index: int
     service_name: str
     success: bool
@@ -257,7 +259,7 @@ class BulkProfilingRequestResult(BaseModel):
 
 class BulkProfilingResponse(BaseModel):
     """Response model for bulk profiling requests"""
-    
+
     total_submitted: int
     successful_count: int
     failed_count: int
@@ -324,7 +326,7 @@ class CommandCompletionRequest(BaseModel):
 
 class ProfilingHostStatusRequest(BaseModel):
     """Model for profiling host status request parameters"""
-    
+
     service_name: Optional[List[str]] = None
     exact_match: bool = False
     hostname: Optional[List[str]] = None
@@ -347,9 +349,10 @@ class ProfilingHostStatus(BaseModel):
 
 class ProfilingHostStatusResponse(BaseModel):
     """Response model for profiling host status with counts"""
+
     hosts: List[ProfilingHostStatus]
     active_count: int  # Hosts with heartbeat in last 2 minutes
-    total_count: int   # total number of hosts for the selected service
+    total_count: int  # total number of hosts for the selected service
 
 
 class ProfilingInventoryStatusRequest(BaseModel):

@@ -17,29 +17,25 @@
 from typing import Optional
 
 import bitmath
-
 from backend.models.metrics_models import BulkProfilingRequest
 
 
-def validate_pmu_events(
-    bulk_profiling_request: BulkProfilingRequest,
-    db_manager
-) -> tuple[bool, Optional[str]]:
+def validate_pmu_events(bulk_profiling_request: BulkProfilingRequest, db_manager) -> tuple[bool, Optional[str]]:
     """
     Validate that all hosts in the bulk profiling request support the requested PMU events.
-    
+
     This function validates PMU event support for all "start" requests with perf enabled.
     It checks each service's requested events against host capabilities stored in the database.
-    
+
     Args:
         bulk_profiling_request: The BulkProfilingRequest object containing multiple requests
         db_manager: Instance of DBManager to query host PMU capabilities
-        
+
     Returns:
         tuple: (is_valid: bool, error_message: Optional[str])
             - is_valid: True if all hosts support requested events
             - error_message: Combined error messages if validation fails for any service
-        
+
     Example:
         >>> from gprofiler_dev.postgres.db_manager import DBManager
         >>> db_manager = DBManager()
@@ -48,7 +44,7 @@ def validate_pmu_events(
         ...     raise ValueError(error)
     """
     pmu_validation_errors = []
-    
+
     for profiling_request in bulk_profiling_request.requests:
         # Only validate "start" requests with additional_args
         if profiling_request.request_type == "start" and profiling_request.additional_args:
@@ -56,7 +52,7 @@ def validate_pmu_events(
             perf_config = profiler_configs.get("perf", {})
             perf_mode = perf_config.get("mode", "disabled")
             perf_events = perf_config.get("events", [])
-            
+
             # Only validate if perf is enabled and events are specified
             if perf_mode != "disabled" and perf_events:
                 # target_hosts is only populated for host-scope requests. For
@@ -66,26 +62,24 @@ def validate_pmu_events(
                 # against all of the service's active hosts instead of crashing
                 # on None.keys().
                 target_hostnames_for_service = (
-                    list(profiling_request.target_hosts.keys())
-                    if profiling_request.target_hosts
-                    else None
+                    list(profiling_request.target_hosts.keys()) if profiling_request.target_hosts else None
                 )
 
                 validation_result = db_manager.validate_perf_events_support(
                     service_name=profiling_request.service_name,
                     requested_events=perf_events,
-                    target_hostnames=target_hostnames_for_service
+                    target_hostnames=target_hostnames_for_service,
                 )
-                
+
                 if not validation_result["valid"]:
                     error_msg = validation_result["error_message"]
                     pmu_validation_errors.append(f"Service '{profiling_request.service_name}': {error_msg}")
-    
+
     # If PMU validation failed for any service, return combined error
     if pmu_validation_errors:
         combined_error = "\n\n".join(pmu_validation_errors)
         return False, combined_error
-    
+
     return True, None
 
 

@@ -30,6 +30,7 @@ _SRC_ROOT = Path(__file__).resolve().parents[3]
 _PU_PATH = _SRC_ROOT / "gprofiler-dev" / "gprofiler_dev" / "profiles_utils.py"
 
 _spec = importlib.util.spec_from_file_location("profiles_utils_under_test", _PU_PATH)
+assert _spec is not None and _spec.loader is not None
 profiles_utils = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(profiles_utils)
 

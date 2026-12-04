@@ -19,13 +19,13 @@ import json
 import threading
 import time
 import uuid
-import psycopg2.errors
-import psycopg2.extras
 from collections import defaultdict
 from datetime import datetime, timedelta
 from secrets import token_urlsafe
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
+import psycopg2.errors
+import psycopg2.extras
 from gprofiler_dev.config import (
     ACTIVE_HOST_HEARTBEAT_MAX_DELTA_HOURS,
     INSTANCE_RUNS_LRU_CACHE_LIMIT,
@@ -35,11 +35,11 @@ from gprofiler_dev.config import (
 from gprofiler_dev.heartbeat_inventory import get_sync_budget
 from gprofiler_dev.heartbeat_inventory import inventory_digest as compute_inventory_digest
 from gprofiler_dev.lru_cache_impl import LRUCache
+from gprofiler_dev.perf_utils import normalize_perf_event_name
 from gprofiler_dev.postgres import get_postgres_db
 from gprofiler_dev.postgres.postgresdb import DBConflict
 from gprofiler_dev.postgres.queries import AggregationSQLQueries, SQLQueries
 from gprofiler_dev.postgres.schemas import AgentMetadata, CloudProvider, GetServiceResponse
-from gprofiler_dev.perf_utils import normalize_perf_event_name
 
 AGENT_RETENTION_HOURS = 24
 LAST_SEEN_UPDATES_INTERVAL_MINUTES = 5
@@ -1211,9 +1211,7 @@ class DBManager(metaclass=Singleton):
             except psycopg2.errors.DeadlockDetected:
                 if attempt == attempts - 1:
                     raise
-                self.db.logger.warning(
-                    "%s deadlock for %s hosts, retrying (attempt %s)", label, hosts, attempt + 1
-                )
+                self.db.logger.warning("%s deadlock for %s hosts, retrying (attempt %s)", label, hosts, attempt + 1)
 
     def _bulk_sync_inventory(
         self, cursor, payloads: List[Dict[str, Any]], host_id_by_key: Dict[Tuple[str, str], int]
@@ -1533,8 +1531,7 @@ class DBManager(metaclass=Singleton):
         # processes can be attached — the guarded upsert above returns nothing for
         # unchanged rows, so we can't rely on RETURNING here.
         cursor.execute(
-            "SELECT id, container_id FROM HeartbeatContainers "
-            "WHERE host_id = %s AND container_id = ANY(%s::text[])",
+            "SELECT id, container_id FROM HeartbeatContainers " "WHERE host_id = %s AND container_id = ANY(%s::text[])",
             (host_id, incoming_ids),
         )
         row_id_by_container_id = {container_id: row_id for row_id, container_id in cursor.fetchall()}
@@ -1641,15 +1638,17 @@ class DBManager(metaclass=Singleton):
 
         return self.db.execute(query, values, one_value=False, return_dict=True, fetch_all=True)
 
-    def get_active_hosts_count(self, service_name: Optional[str] = None, max_delta_hours: int = ACTIVE_HOST_HEARTBEAT_MAX_DELTA_HOURS) -> int:
+    def get_active_hosts_count(
+        self, service_name: Optional[str] = None, max_delta_hours: int = ACTIVE_HOST_HEARTBEAT_MAX_DELTA_HOURS
+    ) -> int:
         """
         Get the count of active hosts based on the provided time window.
         A host is considered active if its last heartbeat is within the specified time window.
-        
+
         Args:
             service_name: Optional service name to filter hosts by
             max_delta_hours: Maximum hours since last heartbeat to consider a host active (default: ACTIVE_HOST_HEARTBEAT_MAX_DELTA_HOURS)
-            
+
         Returns:
             int: Count of active hosts
         """
@@ -1658,30 +1657,27 @@ class DBManager(metaclass=Singleton):
         FROM HostHeartbeats
         WHERE heartbeat_timestamp >= NOW() - INTERVAL '%(max_delta_hours)s hours'
         """
-        
-        values = {"max_delta_hours": max_delta_hours}
-        
+
+        values: Dict[str, Any] = {"max_delta_hours": max_delta_hours}
+
         if service_name:
             query += " AND service_name = %(service_name)s"
             values["service_name"] = service_name
-        
+
         result = self.db.execute(query, values, one_value=True, return_dict=True)
         return result.get("active_hosts_count", 0) if result else 0
 
     def validate_perf_events_support(
-        self, 
-        service_name: str, 
-        requested_events: List[str],
-        target_hostnames: Optional[List[str]] = None
+        self, service_name: str, requested_events: List[str], target_hostnames: Optional[List[str]] = None
     ) -> Dict[str, Any]:
         """
         Validate if the requested perf events are supported by target hosts.
-        
+
         Args:
             service_name: Service name to check
             requested_events: List of requested perf events (e.g., ['cpu-cycles', 'cache-misses'])
             target_hostnames: Optional list of specific hostnames to check (None = all hosts for service)
-            
+
         Returns:
             Dict with validation results:
             {
@@ -1692,103 +1688,100 @@ class DBManager(metaclass=Singleton):
         """
         # Normalize requested events to match agent's format
         normalized_requested_events = [normalize_perf_event_name(event) for event in requested_events]
-        
+
         # Build query to get hosts and their supported events
         query = f"""
-        SELECT 
-            hostname, 
+        SELECT
+            hostname,
             supported_perf_events
         FROM HostHeartbeats
         WHERE service_name = %(service_name)s
           AND heartbeat_timestamp >= NOW() - INTERVAL '{WORKLOAD_FRESH_INTERVAL}'
         """
-        
-        values = {"service_name": service_name}
-        
+
+        values: Dict[str, Any] = {"service_name": service_name}
+
         # Filter by specific hostnames if provided
         if target_hostnames:
             query += " AND hostname = ANY(%(target_hostnames)s)"
             values["target_hostnames"] = target_hostnames
-        
+
         hosts = self.db.execute(query, values, one_value=False, return_dict=True, fetch_all=True)
-        
+
         if not hosts:
             return {
                 "valid": False,
                 "unsupported_hosts": [],
-                "error_message": f"No active hosts found for service '{service_name}'"
+                "error_message": f"No active hosts found for service '{service_name}'",
             }
-        
+
         unsupported_hosts = []
-        
+
         for host in hosts:
             hostname = host.get("hostname")
             supported_events = host.get("supported_perf_events") or []
-            
+
             # If host hasn't sent supported events yet, assume compatibility issue
             if not supported_events:
-                unsupported_hosts.append({
-                    "hostname": hostname,
-                    "missing_events": requested_events,  # Use original names in error message
-                    "reason": "Host has not reported supported PMU events yet"
-                })
+                unsupported_hosts.append(
+                    {
+                        "hostname": hostname,
+                        "missing_events": requested_events,  # Use original names in error message
+                        "reason": "Host has not reported supported PMU events yet",
+                    }
+                )
                 continue
-            
+
             # Check which requested events are NOT supported (using normalized names)
             missing_events = []
             for i, normalized_event in enumerate(normalized_requested_events):
                 if normalized_event not in supported_events:
                     missing_events.append(requested_events[i])  # Use original name in error message
-            
+
             if missing_events:
-                unsupported_hosts.append({
-                    "hostname": hostname,
-                    "missing_events": missing_events,
-                    "supported_events": supported_events
-                })
-        
+                unsupported_hosts.append(
+                    {"hostname": hostname, "missing_events": missing_events, "supported_events": supported_events}
+                )
+
         # Build error message if there are unsupported hosts
         if unsupported_hosts:
             total_unsupported = len(unsupported_hosts)
             host_details = []
-            
+
             # Show up to 10 hosts so users know exactly which hosts have issues
             max_hosts_to_show = 10
             for host_info in unsupported_hosts[:max_hosts_to_show]:
                 hostname = host_info["hostname"]
                 missing = ", ".join(host_info["missing_events"])
                 host_details.append(f"  - {hostname}: missing {missing}")
-            
+
             more_hosts = total_unsupported - max_hosts_to_show
             if more_hosts > 0:
                 host_details.append(f"  ...and {more_hosts} more host(s)")
-            
+
             # Include summary for better context
             summary = f"{total_unsupported} host(s) don't support the selected events:"
             error_message = summary + "\n" + "\n".join(host_details)
-            
-            return {
-                "valid": False,
-                "unsupported_hosts": unsupported_hosts,
-                "error_message": error_message
-            }
-        
-        return {
-            "valid": True,
-            "unsupported_hosts": [],
-            "error_message": None
-        }
 
-    def get_actively_profiling_hosts_count(self, service_name: Optional[str] = None, host_exclusion_list: Optional[List[str]] = None, host_inclusion_list: Optional[List[str]] = None) -> int:
+            return {"valid": False, "unsupported_hosts": unsupported_hosts, "error_message": error_message}
+
+        return {"valid": True, "unsupported_hosts": [], "error_message": None}
+
+    def get_actively_profiling_hosts_count(
+        self,
+        service_name: Optional[str] = None,
+        host_exclusion_list: Optional[List[str]] = None,
+        host_inclusion_list: Optional[List[str]] = None,
+    ) -> int:
         """
         Get the count of hosts that are actively profiling.
         A host is considered actively profiling if it has a completed start command.
-        
+
         Args:
             service_name: Optional service name to filter hosts by
             host_exclusion_list: Optional list of hostnames to exclude from the count
             host_inclusion_list: Optional list of hostnames to include in the count (only these hosts will be counted)
-            
+
         Returns:
             int: Count of actively profiling hosts
         """
@@ -1798,21 +1791,21 @@ class DBManager(metaclass=Singleton):
         WHERE command_type = 'start'
           AND status = 'completed'
         """
-        
-        values = {}
-        
+
+        values: Dict[str, Any] = {}
+
         if service_name:
             query += " AND service_name = %(service_name)s"
             values["service_name"] = service_name
-        
+
         if host_inclusion_list:
             query += " AND hostname IN %(host_inclusion_list)s"
             values["host_inclusion_list"] = tuple(host_inclusion_list)
-        
+
         if host_exclusion_list:
             query += " AND hostname NOT IN %(host_exclusion_list)s"
             values["host_exclusion_list"] = tuple(host_exclusion_list)
-        
+
         result = self.db.execute(query, values, one_value=True, return_dict=True)
         return result.get("profiling_hosts_count", 0) if result else 0
 
@@ -1837,7 +1830,9 @@ class DBManager(metaclass=Singleton):
 
         return self.db.execute(query, values, one_value=False, return_dict=True, fetch_all=True)
 
-    def get_host_heartbeats_by_service(self, service_name: str, limit: Optional[int] = None, exact_match: bool = False) -> List[Dict]:
+    def get_host_heartbeats_by_service(
+        self, service_name: str, limit: Optional[int] = None, exact_match: bool = False
+    ) -> List[Dict]:
         """Get all host heartbeat records for a specific service with optional partial matching"""
         if exact_match:
             # Use exact match for backward compatibility
@@ -1958,7 +1953,7 @@ class DBManager(metaclass=Singleton):
             "frequency": request_result["frequency"],
             "profiling_mode": request_result["profiling_mode"],
         }
-        
+
         # Merge additional_args directly into new_config
         if request_result["additional_args"]:
             additional_args = request_result["additional_args"]
@@ -2345,7 +2340,9 @@ class DBManager(metaclass=Singleton):
             enabled.append(label)
         return ", ".join(enabled) if enabled else "Disabled"
 
-    def _extract_command_metadata(self, combined_config: Any, command_type: Optional[str], command_status: Optional[str]) -> Dict[str, Any]:
+    def _extract_command_metadata(
+        self, combined_config: Any, command_type: Optional[str], command_status: Optional[str]
+    ) -> Dict[str, Any]:
         config = self._parse_json_field(combined_config, {}) or {}
         current_pids = []
         for pid in config.get("pids", []) or []:
@@ -2770,9 +2767,7 @@ class DBManager(metaclass=Singleton):
         active_hosts = row_a.get("active_hosts") or 0
         return tab_counts, active_hosts
 
-    def _build_workload_row(
-        self, db_row: Dict[str, Any], scope: str, key_cols: List[str]
-    ) -> Dict[str, Any]:
+    def _build_workload_row(self, db_row: Dict[str, Any], scope: str, key_cols: List[str]) -> Dict[str, Any]:
         """Build one API row dict from a grouped/summary DB row.
 
         Shared by the live grouped query and the precomputed-summary reader; both
@@ -2837,7 +2832,10 @@ class DBManager(metaclass=Singleton):
         try:
             rows = self.db.execute(
                 "SELECT scope, count FROM workload_tab_counts",
-                {}, one_value=False, return_dict=True, fetch_all=True,
+                {},
+                one_value=False,
+                return_dict=True,
+                fetch_all=True,
             )
         except Exception:
             # Store missing/unavailable -> fall back to the live path.
@@ -2867,7 +2865,7 @@ class DBManager(metaclass=Singleton):
         elif sort_by and sort_by in self._WORKLOAD_SORT_ALIAS:
             sort_col = self._WORKLOAD_SORT_ALIAS[sort_by]
         # Deterministic order: requested sort (if any) then the precomputed key order.
-        order_by = (f"{sort_col} {direction} NULLS LAST, sort_seq ASC" if sort_col else "sort_seq ASC")
+        order_by = f"{sort_col} {direction} NULLS LAST, sort_seq ASC" if sort_col else "sort_seq ASC"
         query = f"""
         SELECT *, COUNT(*) OVER () AS total_groups
         FROM workload_scope_summary
@@ -3138,9 +3136,7 @@ class DBManager(metaclass=Singleton):
             if precomputed is not None:
                 tab_counts, active_hosts = precomputed
                 if scope in self._WORKLOAD_SUMMARY_SCOPES:
-                    rows, total_count = self._precomputed_scope_rows(
-                        scope, page, page_size, sort_by, sort_order
-                    )
+                    rows, total_count = self._precomputed_scope_rows(scope, page, page_size, sort_by, sort_order)
                 else:
                     rows, total_count = self._query_workload_groups(
                         scope, spec, page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order
@@ -3197,14 +3193,17 @@ class DBManager(metaclass=Singleton):
             )
             params: Dict[str, Any] = {"service_name": service_name}
             if target_scope == "host":
-                wanted_hosts = sorted(
-                    {
-                        entity.get("hostname")
-                        for entity in entities
-                        if entity.get("hostname")
-                        and (not entity.get("service_name") or entity.get("service_name") == service_name)
-                    }
-                )
+                requested_hostnames: List[str] = []
+                for entity in entities:
+                    hostname = entity.get("hostname")
+                    entity_service = entity.get("service_name")
+                    if (
+                        isinstance(hostname, str)
+                        and hostname
+                        and (not entity_service or entity_service == service_name)
+                    ):
+                        requested_hostnames.append(hostname)
+                wanted_hosts = sorted(set(requested_hostnames))
                 if not wanted_hosts:
                     return {}
                 query += " AND h.hostname = ANY(%(wanted_hosts)s)"
@@ -3297,7 +3296,7 @@ class DBManager(metaclass=Singleton):
         profiling_statuses: Optional[List[str]] = None,
         command_types: Optional[List[str]] = None,
         pids: Optional[List[int]] = None,
-        exact_match: bool = False
+        exact_match: bool = False,
     ) -> List[Dict]:
         """
         Get profiling host status with all filters applied in a single optimized query.
@@ -3404,7 +3403,7 @@ class DBManager(metaclass=Singleton):
             status_conditions = []
             has_stopped = False
             for idx, status in enumerate(profiling_statuses):
-                if status.lower() == 'stopped':
+                if status.lower() == "stopped":
                     has_stopped = True
                 else:
                     param_name = f"status_{idx}"
@@ -3422,7 +3421,7 @@ class DBManager(metaclass=Singleton):
             command_type_conditions = []
             has_na = False
             for idx, cmd_type in enumerate(command_types):
-                if cmd_type.lower() == 'n/a':
+                if cmd_type.lower() == "n/a":
                     has_na = True
                 else:
                     param_name = f"command_type_{idx}"
@@ -3487,11 +3486,11 @@ class DBManager(metaclass=Singleton):
         Get total host count for the selected service(s).
         This count IS filtered by service_name - shows total hosts for the selected service.
         Fast query using COUNT with indexed columns.
-        
+
         Args:
             service_names: Optional list of service names to filter by
             exact_match: If True, use exact match for service names; if False, use partial match (ILIKE)
-        
+
         Returns:
             Total count of distinct hosts for the selected service(s)
         """
@@ -3500,9 +3499,9 @@ class DBManager(metaclass=Singleton):
             FROM HostHeartbeats
             WHERE 1=1
         """
-        
+
         values: Dict[str, Any] = {}
-        
+
         # Apply service_name filter if provided
         if service_names:
             if exact_match:
@@ -3516,7 +3515,7 @@ class DBManager(metaclass=Singleton):
                     service_conditions.append(f"service_name ILIKE %({param_name})s")
                     values[param_name] = f"%{service_name}%"
                 query += f" AND ({' OR '.join(service_conditions)})"
-        
+
         result = self.db.execute(query, values, one_value=False, return_dict=True, fetch_all=True)
         return result[0]["total_count"] if result and len(result) > 0 else 0
 
@@ -3787,36 +3786,36 @@ class DBManager(metaclass=Singleton):
     ) -> List[Dict[str, Any]]:
         """
         Retrieve adhoc flamegraph metadata with optional filters.
-        
+
         Args:
             service_id: ID of the service
             start_time: Optional filter for profiles after this time
             end_time: Optional filter for profiles before this time
             hostname_filters: Optional list of hostnames to filter by
-            
+
         Returns:
             List of metadata dictionaries containing s3_key, hostname, perf_events, and start_time
         """
         conditions = ["service_id = %s"]
         params: List[Any] = [service_id]
-        
+
         if start_time:
             conditions.append("start_time >= %s")
             params.append(start_time)
-        
+
         if end_time:
             conditions.append("end_time <= %s")
             params.append(end_time)
-        
+
         if hostname_filters:
             placeholders = ", ".join(["%s"] * len(hostname_filters))
             conditions.append(f"hostname IN ({placeholders})")
             params.extend(hostname_filters)
-        
+
         where_clause = " AND ".join(conditions)
-        
+
         query = f"""
-            SELECT 
+            SELECT
                 s3_key,
                 hostname,
                 perf_events,
@@ -3826,12 +3825,12 @@ class DBManager(metaclass=Singleton):
             WHERE {where_clause}
             ORDER BY start_time DESC
         """
-        
+
         results = self.db.execute(query, tuple(params), one_value=False, fetch_all=True)
-        
+
         if not results:
             return []
-        
+
         return [
             {
                 "s3_key": row[0],

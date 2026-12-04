@@ -72,15 +72,13 @@ def _prune(conn, stale_after: str = "1 hour", **kwargs: int) -> None:
 
 def _inventory(conn) -> Dict[str, Inventory]:
     with conn.cursor() as cur:
-        cur.execute(
-            """
+        cur.execute("""
             SELECT h.hostname, h.inventory_digest, count(DISTINCT c.id), count(p.id)
             FROM HostHeartbeats h
             LEFT JOIN HeartbeatContainers c ON c.host_id = h.id
             LEFT JOIN HeartbeatProcesses p ON p.container_row_id = c.id
             GROUP BY h.hostname, h.inventory_digest
-            """
-        )
+            """)
         return {hostname: (digest, containers, processes) for hostname, digest, containers, processes in cur.fetchall()}
 
 

@@ -19,7 +19,7 @@ import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from logging import getLogger
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from backend.config import MAX_START_REQUEST_HOSTS, PROFILING_SUPPORT_CONTACT, START_CONFIRMATION_HOSTS
 from backend.models.filters_models import FilterTypes
@@ -39,17 +39,17 @@ from backend.models.metrics_models import (
     MetricNodesAndCores,
     MetricNodesCoresSummary,
     MetricSummary,
-    ProfilingInventoryStatusRequest,
-    ProfilingInventoryStatusResponse,
     ProfilingHostStatus,
     ProfilingHostStatusRequest,
     ProfilingHostStatusResponse,
+    ProfilingInventoryStatusRequest,
+    ProfilingInventoryStatusResponse,
     ProfilingRequest,
     ProfilingResponse,
     SampleCount,
 )
-from backend.utils.dynamic_profiling_utils import validate_pmu_events, validate_async_profiler_config
-from backend.utils.filters_utils import get_rql_first_eq_key, get_rql_only_for_one_key, get_rql_all_eq_values
+from backend.utils.dynamic_profiling_utils import validate_async_profiler_config, validate_pmu_events
+from backend.utils.filters_utils import get_rql_all_eq_values, get_rql_first_eq_key, get_rql_only_for_one_key
 from backend.utils.notifications import SlackNotifier
 from backend.utils.request_utils import flamegraph_base_request_params, get_metrics_response, get_query_response
 from botocore.exceptions import ClientError
@@ -60,8 +60,6 @@ from gprofiler_dev import config as _dev_config
 from gprofiler_dev.heartbeat_inventory import inventory_digest
 from gprofiler_dev.heartbeat_writer import get_heartbeat_writer
 from gprofiler_dev.postgres.db_manager import DBManager
-
-# Adhoc profiling models
 from pydantic import BaseModel
 
 logger = getLogger(__name__)
@@ -133,10 +131,14 @@ def get_time_interval_value(start_time: datetime, end_time: datetime, interval: 
 
 def profiling_host_status_params(
     service_name: Optional[List[str]] = Query(None, description="Filter by service name(s)"),
-    exact_match: bool = Query(False, description="Use exact match for service name (default: false for partial matching)"),
+    exact_match: bool = Query(
+        False, description="Use exact match for service name (default: false for partial matching)"
+    ),
     hostname: Optional[List[str]] = Query(None, description="Filter by hostname(s)"),
     ip_address: Optional[List[str]] = Query(None, description="Filter by IP address(es)"),
-    profiling_status: Optional[List[str]] = Query(None, description="Filter by profiling status(es) (e.g., pending, completed, stopped)"),
+    profiling_status: Optional[List[str]] = Query(
+        None, description="Filter by profiling status(es) (e.g., pending, completed, stopped)"
+    ),
     command_type: Optional[List[str]] = Query(None, description="Filter by command type(s) (e.g., start, stop)"),
     pids: Optional[List[int]] = Query(None, description="Filter by PIDs"),
 ) -> ProfilingHostStatusRequest:
@@ -154,7 +156,9 @@ def profiling_host_status_params(
 def profiling_inventory_status_params(
     scope: str = Query("host", description="Inventory scope: service, namespace, host, pod, container, process"),
     service_name: Optional[List[str]] = Query(None, description="Filter by service name(s)"),
-    exact_match: bool = Query(False, description="Use exact match for service name (default: false for partial matching)"),
+    exact_match: bool = Query(
+        False, description="Use exact match for service name (default: false for partial matching)"
+    ),
     hostname: Optional[List[str]] = Query(None, description="Filter by hostname(s)"),
     ip_address: Optional[List[str]] = Query(None, description="Filter by IP address(es)"),
     namespace: Optional[List[str]] = Query(None, description="Filter by namespace(s)"),
@@ -621,7 +625,9 @@ def _submit_profiling_request(
 
 
 @router.post("/profile_request/bulk", response_model=BulkProfilingResponse)
-def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkProfilingResponse:
+def create_bulk_profiling_requests(
+    bulk_request: BulkProfilingRequest,
+) -> Union[BulkProfilingResponse, JSONResponse]:
     """
     Create multiple profiling requests in a single API call.
 
@@ -653,49 +659,24 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
         db_manager = DBManager()
 
         # Validate PMU events support across all requests
-        is_valid, error_message = validate_pmu_events(
-            bulk_profiling_request=bulk_request,
-            db_manager=db_manager
-        )
+        is_valid, error_message = validate_pmu_events(bulk_profiling_request=bulk_request, db_manager=db_manager)
 
         if not is_valid:
-            logger.warning(
-                f"Bulk profiling PMU events validation failed: {error_message}"
-            )
+            logger.warning(f"Bulk profiling PMU events validation failed: {error_message}")
             # Return structured error response
             return JSONResponse(
                 status_code=422,
-                content={
-                    "detail": [
-                        {
-                            "loc": ["body", "requests"],
-                            "msg": error_message,
-                            "type": "value_error"
-                        }
-                    ]
-                }
+                content={"detail": [{"loc": ["body", "requests"], "msg": error_message, "type": "value_error"}]},
             )
 
         # Validate async profiler config across all requests
-        is_valid, error_message = validate_async_profiler_config(
-            bulk_profiling_request=bulk_request
-        )
+        is_valid, error_message = validate_async_profiler_config(bulk_profiling_request=bulk_request)
 
         if not is_valid:
-            logger.warning(
-                f"Async profiler config validation failed: {error_message}"
-            )
+            logger.warning(f"Async profiler config validation failed: {error_message}")
             return JSONResponse(
                 status_code=422,
-                content={
-                    "detail": [
-                        {
-                            "loc": ["body", "requests"],
-                            "msg": error_message,
-                            "type": "value_error"
-                        }
-                    ]
-                }
+                content={"detail": [{"loc": ["body", "requests"], "msg": error_message, "type": "value_error"}]},
             )
 
         # Resolve every request once; a request that fails to resolve fails on its own below.
@@ -714,7 +695,11 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
             for index, profiling_request in enumerate(bulk_request.requests)
             if profiling_request.request_type == "start" and resolved[index] is not None
         ]
-        start_host_count = sum(len(resolved[index]) for index in start_indexes)
+        start_host_count = 0
+        for index in start_indexes:
+            targets = resolved[index]
+            if targets is not None:
+                start_host_count += len(targets)
         total_resolved_hosts = sum(len(targets) for targets in resolved if targets is not None)
 
         limit_error = _start_host_limit_error(
@@ -727,15 +712,7 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
             )
             return JSONResponse(
                 status_code=422,
-                content={
-                    "detail": [
-                        {
-                            "loc": ["body", "requests"],
-                            "msg": limit_error,
-                            "type": "value_error"
-                        }
-                    ]
-                }
+                content={"detail": [{"loc": ["body", "requests"], "msg": limit_error, "type": "value_error"}]},
             )
 
         logger.info(f"Bulk profiling request resolved to {total_resolved_hosts} hosts ({start_host_count} to start)")
@@ -747,17 +724,18 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
         # Process each request individually with the single-request logic
         for index, profiling_request in enumerate(bulk_request.requests):
             try:
-                if resolve_errors[index] is not None:
-                    raise resolve_errors[index]
+                resolve_error = resolve_errors[index]
+                if resolve_error is not None:
+                    raise resolve_error
                 response = _submit_profiling_request(profiling_request, resolved[index])
-                
+
                 # Record successful result
                 result = BulkProfilingRequestResult(
                     index=index,
                     service_name=profiling_request.service_name,
                     success=True,
                     response=response,
-                    error=None
+                    error=None,
                 )
                 results.append(result)
                 successful_count += 1
@@ -772,7 +750,7 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
                     service_name=profiling_request.service_name,
                     success=False,
                     response=None,
-                    error=str(http_exc.detail)
+                    error=str(http_exc.detail),
                 )
                 results.append(result)
                 failed_count += 1
@@ -781,14 +759,14 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
                 # Handle unexpected exceptions
                 logger.error(
                     f"Unexpected error processing bulk request at index {index} for service {profiling_request.service_name}: {str(e)}",
-                    exc_info=True
+                    exc_info=True,
                 )
                 result = BulkProfilingRequestResult(
                     index=index,
                     service_name=profiling_request.service_name,
                     success=False,
                     response=None,
-                    error=f"Unexpected error: {str(e)}"
+                    error=f"Unexpected error: {str(e)}",
                 )
                 results.append(result)
                 failed_count += 1
@@ -834,8 +812,8 @@ def _create_slack_blocks(profiling_request: ProfilingRequest, request_id: str) -
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"A new request was made to {profiling_request.request_type} a profile and the details are shown below:"
-            }
+                "text": f"A new request was made to {profiling_request.request_type} a profile and the details are shown below:",
+            },
         },
         {
             "type": "section",
@@ -911,9 +889,7 @@ def receive_heartbeat(heartbeat: HeartbeatRequest):
             # store is always computed here from the containers we actually received; the
             # agent's own digest is only ever compared (see ``need_inventory`` below).
             containers = (
-                None
-                if heartbeat.containers is None
-                else [container.dict() for container in heartbeat.containers]
+                None if heartbeat.containers is None else [container.dict() for container in heartbeat.containers]
             )
             agent_digest = heartbeat.inventory_digest
             if containers is not None:
@@ -942,7 +918,23 @@ def receive_heartbeat(heartbeat: HeartbeatRequest):
             if _dev_config.HEARTBEAT_ASYNC_WRITES:
                 get_heartbeat_writer(db_manager).submit(heartbeat_fields)
             else:
-                db_manager.upsert_host_heartbeat(**heartbeat_fields)
+                db_manager.upsert_host_heartbeat(
+                    hostname=heartbeat.hostname,
+                    ip_address=heartbeat.ip_address,
+                    service_name=heartbeat.service_name,
+                    agent_version=heartbeat.agent_version,
+                    run_mode=heartbeat.run_mode,
+                    namespace=heartbeat.namespace,
+                    pod_name=heartbeat.pod_name,
+                    containers=containers,
+                    inventory_digest=computed_digest,
+                    last_command_id=heartbeat.last_command_id,
+                    received_command_ids=heartbeat.received_command_ids,
+                    executed_command_ids=heartbeat.executed_command_ids,
+                    status=heartbeat.status,
+                    heartbeat_timestamp=heartbeat.timestamp,
+                    supported_perf_events=heartbeat.perf_supported_events,
+                )
 
             # 1b. Tell a change-detecting agent whether we hold its inventory. The answer is
             # based on the digest *committed* for the host (one point read on the unique
@@ -954,9 +946,12 @@ def receive_heartbeat(heartbeat: HeartbeatRequest):
             # get no answer and keep sending full inventory as before.
             need_inventory: Optional[bool] = None
             if agent_digest is not None:
-                need_inventory = db_manager.get_host_inventory_digest(
-                    hostname=heartbeat.hostname, service_name=heartbeat.service_name
-                ) != agent_digest
+                need_inventory = (
+                    db_manager.get_host_inventory_digest(
+                        hostname=heartbeat.hostname, service_name=heartbeat.service_name
+                    )
+                    != agent_digest
+                )
 
             # 2. Look up this host's current command once. The agent needs it on every beat,
             # and it also gates auto-subscribe (only hosts *without* a command are candidates),
@@ -1191,14 +1186,13 @@ def get_profiling_host_status(
         profiling_statuses=profiling_params.profiling_status,
         command_types=profiling_params.command_type,
         pids=profiling_params.pids,
-        exact_match=profiling_params.exact_match
+        exact_match=profiling_params.exact_match,
     )
 
     # Get total host count (all hosts for the selected service)
     # This shows the total fleet size for the service
     total_count = db_manager.get_total_host_count(
-        service_names=profiling_params.service_name,
-        exact_match=profiling_params.exact_match
+        service_names=profiling_params.service_name, exact_match=profiling_params.exact_match
     )
 
     # Convert database results to response model
@@ -1237,11 +1231,7 @@ def get_profiling_host_status(
             )
         )
 
-    return ProfilingHostStatusResponse(
-        hosts=results,
-        active_count=len(results),
-        total_count=total_count
-    )
+    return ProfilingHostStatusResponse(hosts=results, active_count=len(results), total_count=total_count)
 
 
 @router.get("/profiling/workload_status", response_model=ProfilingInventoryStatusResponse)
@@ -1282,13 +1272,13 @@ def get_adhoc_flamegraphs(
     try:
         db_manager = DBManager()
         service_name = fg_params.service_name
-        
+
         # Get service_id for metadata query
         service_id = db_manager.get_service(service_name)
-        
+
         # Extract hostname filters from fg_params if present
         hostname_filters = get_rql_all_eq_values(fg_params.filter, FilterTypes.HOSTNAME_KEY)
-        
+
         # Get metadata from database (already filtered by service, time, and hostname)
         metadata_list = db_manager.get_adhoc_flamegraphs_metadata(
             service_id=service_id,
@@ -1296,21 +1286,23 @@ def get_adhoc_flamegraphs(
             end_time=fg_params.end_time,
             hostname_filters=hostname_filters,
         )
-        
+
         # Convert metadata to FlamegraphFile objects
         flamegraph_files = []
         for metadata in metadata_list:
             s3_key = metadata["s3_key"]
-            filename = s3_key.split('/')[-1]
+            filename = s3_key.split("/")[-1]
 
-            flamegraph_files.append(FlamegraphFile(
-                filename=filename,
-                timestamp=datetime.fromisoformat(metadata["start_time"]).replace(tzinfo=timezone.utc),
-                hostname=metadata["hostname"],
-                size=metadata.get("file_size"),
-                s3_path=s3_key,
-                perf_events=metadata.get("perf_events")
-            ))
+            flamegraph_files.append(
+                FlamegraphFile(
+                    filename=filename,
+                    timestamp=datetime.fromisoformat(metadata["start_time"]).replace(tzinfo=timezone.utc),
+                    hostname=metadata["hostname"],
+                    size=metadata.get("file_size"),
+                    s3_path=s3_key,
+                    perf_events=metadata.get("perf_events"),
+                )
+            )
 
         # Mark entries whose S3 file no longer exists.
         # All head_object calls are issued in parallel (one thread per key)
@@ -1323,7 +1315,7 @@ def get_adhoc_flamegraphs(
                 f.removed = f.s3_path not in existing_keys
 
         return flamegraph_files
-        
+
     except Exception as e:
         logger.error(f"Error fetching adhoc flamegraphs: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch adhoc flamegraph files")
@@ -1340,26 +1332,23 @@ def get_adhoc_flamegraph_content(
     """
     try:
         s3_dal = S3ProfileDal(logger)
-        
+
         # Build full S3 path for flamegraph HTML files
         _prefix = _dev_config.S3_PATH_PREFIX
         _root = f"{_prefix}/products" if _prefix else "products"
         s3_path = f"{_root}/{service_name}/stacks/flamegraph/{filename}"
-        
+
         # Fetch file content from S3 (flamegraph HTML files are not gzipped)
         try:
             html_content = s3_dal.get_object(s3_path, is_gzip=False)
         except ClientError as e:
-            if e.response['Error']['Code'] == 'NoSuchKey':
+            if e.response["Error"]["Code"] == "NoSuchKey":
                 raise HTTPException(status_code=404, detail="Flamegraph file not found")
             else:
                 raise HTTPException(status_code=500, detail="Failed to fetch flamegraph content from S3")
-        
-        return FlamegraphContent(
-            content=html_content,
-            filename=filename
-        )
-        
+
+        return FlamegraphContent(content=html_content, filename=filename)
+
     except HTTPException:
         raise
     except Exception as e:

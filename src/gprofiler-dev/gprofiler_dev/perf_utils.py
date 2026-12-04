@@ -35,16 +35,16 @@ PERF_EVENT_NORMALIZATION_MAP = {
 def normalize_perf_event_name(event: str) -> str:
     """
     Normalize perf event names to match what the agent stores.
-    
-    The agent normalizes events like 'cpu-cycles' -> 'cycles', 
+
+    The agent normalizes events like 'cpu-cycles' -> 'cycles',
     'cpu/cache-misses/' -> 'cache-misses'
-    
+
     Args:
         event: Event name from UI or user input (e.g., 'cpu-cycles')
-        
+
     Returns:
         Normalized event name (e.g., 'cycles')
-        
+
     Example:
         >>> normalize_perf_event_name('cpu-cycles')
         'cycles'
@@ -55,6 +55,6 @@ def normalize_perf_event_name(event: str) -> str:
     """
     # Remove cpu/ prefix and trailing slash if present
     event = event.replace("cpu/", "").replace("/", "")
-    
+
     # Apply normalization mapping
     return PERF_EVENT_NORMALIZATION_MAP.get(event, event)

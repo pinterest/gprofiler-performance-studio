@@ -455,7 +455,7 @@ def parse_recommendations(content: str, ids: set) -> Dict[str, Any]:
 class LLM:
     """OpenAI-compatible chat completions client; disabled when no URL is configured."""
 
-    def __init__(self, cfg: Dict[str, Any]):
+    def __init__(self, cfg: Optional[Dict[str, Any]]):
         c = cfg or {}
         self.url = os.environ.get(c.get("url_env", "TRACE_REPORTS_LLM_URL")) or c.get("url") or ""
         self.model = os.environ.get(c.get("model_env", "TRACE_REPORTS_LLM_MODEL")) or c.get("model") or ""

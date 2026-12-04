@@ -18,147 +18,113 @@ from textwrap import dedent
 
 
 class SQLQueries:
-    INSERT_SNAPSHOT = dedent(
-        """
+    INSERT_SNAPSHOT = dedent("""
         INSERT INTO ProfilerSnapshots(service, start_time, end_time, filter_content)
         VALUES (%(service_id)s, %(start_time)s, %(end_time)s, %(filter_content)s)
         RETURNING ID;
-        """
-    )
-    INSERT_FRAME = dedent(
-        """
+        """)
+    INSERT_FRAME = dedent("""
         INSERT INTO MinesweeperFrames(snapshot, level, start, duration)
         VALUES %s
         RETURNING ID;
-        """
-    )
+        """)
     ADD_OR_FETCH_INSTANCE = "SELECT * FROM get_instance(%s, %s)"
-    SELECT_MACHINE_TYPE = dedent(
-        """
+    SELECT_MACHINE_TYPE = dedent("""
         SELECT MachineTypes.ID
         FROM MachineTypes
         WHERE MachineTypes.provider = %s AND
               MachineTypes.name = %s
-        """
-    ).strip()
-    INSERT_MACHINE_TYPE = dedent(
-        """
+        """).strip()
+    INSERT_MACHINE_TYPE = dedent("""
         INSERT INTO MachineTypes(provider, name)
         VALUES (%s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
-    SELECT_MACHINE = dedent(
-        """
+        """).strip()
+    SELECT_MACHINE = dedent("""
         SELECT Machines.ID
         FROM Machines
         WHERE Machines.type = %s AND
               Machines.processors = %s AND
               Machines.memory = %s;
-        """
-    ).strip()
-    INSERT_MACHINE = dedent(
-        """
+        """).strip()
+    INSERT_MACHINE = dedent("""
         INSERT INTO Machines(type, processors, memory)
         VALUES (%s, %s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
-    SELECT_PROFILER_AGENT_VERSION = dedent(
-        """
+        """).strip()
+    SELECT_PROFILER_AGENT_VERSION = dedent("""
         SELECT ProfilerVersions.ID
         FROM ProfilerVersions
         WHERE ProfilerVersions.major = %s AND
               ProfilerVersions.minor = %s AND
               ProfilerVersions.patch = %s
-        """
-    ).strip()
-    INSERT_PROFILER_AGENT_VERSION = dedent(
-        """
+        """).strip()
+    INSERT_PROFILER_AGENT_VERSION = dedent("""
         INSERT INTO ProfilerVersions(major, minor, patch, weight)
         VALUES (%s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
-    SELECT_PROFILER_RUN_ENVIRONMENTS = dedent(
-        """
+        """).strip()
+    SELECT_PROFILER_RUN_ENVIRONMENTS = dedent("""
         SELECT ProfilerRunEnvironments.ID
         FROM ProfilerRunEnvironments
         WHERE ProfilerRunEnvironments.python_version = %s AND
               ProfilerRunEnvironments.libc = %s AND
               ProfilerRunEnvironments.run_mode = %s;
-        """
-    ).strip()
-    INSERT_PROFILER_RUN_ENVIRONMENTS = dedent(
-        """
+        """).strip()
+    INSERT_PROFILER_RUN_ENVIRONMENTS = dedent("""
         INSERT INTO ProfilerRunEnvironments(python_version, libc, run_mode)
         VALUES (%s, %s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
-    SELECT_OS = dedent(
-        """
+        """).strip()
+    SELECT_OS = dedent("""
         SELECT OSes.ID
         FROM OSes
         WHERE OSes.system_name = %s AND
               OSes.name = %s AND
               OSes.release = %s;
-        """
-    ).strip()
-    INSERT_OS = dedent(
-        """
+        """).strip()
+    INSERT_OS = dedent("""
         INSERT INTO OSes(system_name, name, release)
         VALUES (%s, %s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
-    SELECT_KERNEL = dedent(
-        """
+        """).strip()
+    SELECT_KERNEL = dedent("""
         SELECT Kernels.ID
         FROM Kernels
         WHERE Kernels.os = %s AND
               Kernels.release = %s AND
               Kernels.version = %s AND
               Kernels.hardware_type = %s;
-        """
-    ).strip()
-    INSERT_KERNEL = dedent(
-        """
+        """).strip()
+    INSERT_KERNEL = dedent("""
         INSERT INTO Kernels(os, release, version, hardware_type)
         VALUES (%s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
-    SELECT_INSTANCE_CLOUD_METADATA = dedent(
-        """
+        """).strip()
+    SELECT_INSTANCE_CLOUD_METADATA = dedent("""
         SELECT InstanceCloudMetadata.ID FROM InstanceCloudMetadata
         WHERE InstanceCloudMetadata.meta = %s AND
               InstanceCloudMetadata.hash_meta = %s;
-        """
-    ).strip()
-    INSERT_INSTANCE_CLOUD_METADATA = dedent(
-        """
+        """).strip()
+    INSERT_INSTANCE_CLOUD_METADATA = dedent("""
         INSERT INTO InstanceCloudMetadata(meta, hash_meta)
         VALUES (%s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
+        """).strip()
     SELECT_LIBC = "SELECT Libcs.ID FROM Libcs WHERE Libcs.type = %s AND Libcs.version = %s;"
-    INSERT_LIBC = dedent(
-        """
+    INSERT_LIBC = dedent("""
         INSERT INTO Libcs(type, version)
         VALUES (%s, %s)
         ON CONFLICT DO NOTHING
         RETURNING ID;
-        """
-    ).strip()
+        """).strip()
     SELECT_SERVICE = "SELECT Services.ID FROM Services WHERE Services.name = %s AND Services.cluster_id IS NULL"
     SELECT_SERVICE_NAME_BY_ID = "SELECT Services.name FROM Services WHERE Services.id = %s"
     SELECT_SERVICE_SAMPLE_THRESHOLD_BY_ID = (
@@ -168,102 +134,75 @@ class SQLQueries:
     SELECT_DEPLOYMENT = "SELECT Services.ID FROM Services WHERE Services.cluster_id = %s AND Services.name = %s"
     ADD_OR_FETCH_DEPLOYMENT = "SELECT * FROM get_deployment(my_cluster_id:= %s, service_name:= %s, namespace:= %s)"
     ADD_OR_FETCH_INSTANCE_RUN = "SELECT * FROM get_instance_run(%s, %s, %s, %s, %s)"
-    FIX_INSTANCE_RUN_MACHINE = dedent(
-        """
+    FIX_INSTANCE_RUN_MACHINE = dedent("""
         UPDATE InstanceRuns
         SET machine = %s, metadata = %s
         WHERE ID = %s;
-        """
-    ).strip()
+        """).strip()
     ADD_OR_FETCH_PROFILER_PROCESS = "SELECT * FROM get_profiler_process(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
     # TODO: remove UPDATE_PROFILER_PROCESS_LAST_SEEN_TIME when dropping support for older version <= 1.2.2
 
-    UPDATE_PROFILER_PROCESS_LAST_SEEN_TIME = dedent(
-        """
+    UPDATE_PROFILER_PROCESS_LAST_SEEN_TIME = dedent("""
         UPDATE ProfilerProcesses
         SET last_seen = CURRENT_TIMESTAMP
         WHERE ProfilerProcesses.ID = %s;
-        """
-    ).strip()
-    UPDATE_PROFILER_PROCESSES_LAST_SEEN_TIME = dedent(
-        """
+        """).strip()
+    UPDATE_PROFILER_PROCESSES_LAST_SEEN_TIME = dedent("""
         UPDATE ProfilerProcesses
         SET last_seen = CURRENT_TIMESTAMP
         FROM (VALUES %s) AS Processes(ID)
         WHERE ProfilerProcesses.ID = Processes.ID;
-        """
-    ).strip()
-    GET_SERVICE_ID_BY_PROCESS_ID = dedent(
-        """
+        """).strip()
+    GET_SERVICE_ID_BY_PROCESS_ID = dedent("""
         SELECT ProfilerProcesses.service
         FROM ProfilerProcesses
         WHERE ProfilerProcesses.ID = %s;
-        """
-    ).strip()
-    INSERT_FILTER = dedent(
-        """
+        """).strip()
+    INSERT_FILTER = dedent("""
         INSERT INTO ProfilerFilters(service, filter_content)
         VALUES (%(service_id)s, %(filter_content)s)
         RETURNING ID;
-    """
-    )
-    UPDATE_FILTER = dedent(
-        """
+    """)
+    UPDATE_FILTER = dedent("""
         UPDATE ProfilerFilters
         SET filter_content = %(filter_content)s
         WHERE ProfilerFilters.ID = %(filter_id)s;
-    """
-    )
-    DELETE_FILTER = dedent(
-        """
+    """)
+    DELETE_FILTER = dedent("""
         DELETE FROM ProfilerFilters
         WHERE ProfilerFilters.id = %(filter_id)s;
-    """
-    )
-    GET_FILTERS_BY_SERVICE_ID = dedent(
-        """
+    """)
+    GET_FILTERS_BY_SERVICE_ID = dedent("""
         SELECT id, filter_content FROM ProfilerFilters
         WHERE ProfilerFilters.service = %(service_id)s
-    """
-    )
-    SELECT_PROFILER_TOKEN = dedent(
-        """
+    """)
+    SELECT_PROFILER_TOKEN = dedent("""
         SELECT token FROM ProfilerTokens
         WHERE ProfilerTokens.disabled IS NULL
-    """
-    )
-    SELECT_PROFILER_TOKEN_ID = dedent(
-        """
+    """)
+    SELECT_PROFILER_TOKEN_ID = dedent("""
         SELECT ID FROM ProfilerTokens
         WHERE ProfilerTokens.token = %(token)s AND ProfilerTokens.disabled IS NULL
-    """
-    )
-    INSERT_PROFILER_TOKEN = dedent(
-        """
+    """)
+    INSERT_PROFILER_TOKEN = dedent("""
         INSERT INTO ProfilerTokens(token)
         VALUES(%(token)s)
-    """
-    )
-    SELECT_SERVICE_ID_BY_NAME = dedent(
-        """
+    """)
+    SELECT_SERVICE_ID_BY_NAME = dedent("""
         SELECT Services.ID
         FROM Services
         WHERE Services.name = %s AND NOT Services.hidden AND Services.cluster_id IS NULL
-        """
-    ).strip()
-    UPDATE_PROFILER_TOKENS_LAST_SEEN_TIME = dedent(
-        """
+        """).strip()
+    UPDATE_PROFILER_TOKENS_LAST_SEEN_TIME = dedent("""
         INSERT INTO TokenAssociations(token, service_name, service)
         VALUES %s
         ON CONFLICT ON CONSTRAINT "unique token_association" DO
         UPDATE SET last_seen = CURRENT_TIMESTAMP, service = EXCLUDED.service
-        """
-    ).strip()
+        """).strip()
 
 
 class AggregationSQLQueries:
-    PROFILER_AGENTS_BY_SERVICE = dedent(
-        """
+    PROFILER_AGENTS_BY_SERVICE = dedent("""
         WITH UniqueProfilerProcesses AS (
             SELECT FIRST(ProfilerProcesses.ID ORDER BY ProfilerProcesses.last_seen DESC) AS profiler_process_id
             FROM ProfilerProcesses
@@ -289,11 +228,9 @@ class AggregationSQLQueries:
                UniqueInstances.version, UniqueInstances.last_seen
         FROM UniqueInstances
         WHERE UniqueInstances.service_id = %s;
-        """
-    ).strip()
+        """).strip()
 
-    SERVICES_SELECTION_WITH_DATA_INDICATION = dedent(
-        """
+    SERVICES_SELECTION_WITH_DATA_INDICATION = dedent("""
         WITH ServicesLastSeen AS (
             SELECT Services.name, MAX(ProfilerProcesses.last_seen) AS last_seen,
                 Services.ts AS create_date, Services.ID as service_id
@@ -313,11 +250,9 @@ class AggregationSQLQueries:
         SELECT Merged.name, Merged.has_data, Merged.create_date, Services.env_type, Merged.service_id
         FROM Merged
         INNER JOIN Services ON Services.ID = Merged.service_id
-        """
-    ).strip()
+        """).strip()
 
-    PROFILER_PROCESS_TIMERANGES_BY_SERVICE = dedent(
-        """
+    PROFILER_PROCESS_TIMERANGES_BY_SERVICE = dedent("""
         SELECT GREATEST(ProfilerProcesses.ts, %(start_time)s) as first_seen,
                LEAST(ProfilerProcesses.last_seen, %(end_time)s) as last_seen
         FROM ProfilerProcesses
@@ -326,11 +261,9 @@ class AggregationSQLQueries:
         WHERE ProfilerProcesses.last_seen >= %(start_time)s AND
               ProfilerProcesses.ts < %(end_time)s AND
               ProfilerProcesses.service = %(service_id)s
-        """
-    )
+        """)
 
-    NODES_CORES_SUMMARY = dedent(
-        """
+    NODES_CORES_SUMMARY = dedent("""
         /* Here we calculate duration period (in seconds) of ProfilerProcesses related to specific service within
            given timerange and inject it with cores count
         */
@@ -361,11 +294,9 @@ class AggregationSQLQueries:
             ELSE CEILING(SUM(duration) / %(total_seconds)s)
             END AS avg_nodes
         FROM RelevantProfilerProcesses
-    """
-    ).strip()
+    """).strip()
 
-    NODES_CORES_SUMMARY_BY_HOST = dedent(
-        """
+    NODES_CORES_SUMMARY_BY_HOST = dedent("""
         /* Here we calculate duration period (in seconds) of ProfilerProcesses related to specific service within
            given timerange and inject it with cores count
         */
@@ -397,11 +328,9 @@ class AggregationSQLQueries:
             ELSE CEILING(SUM(duration) / %(total_seconds)s)
             END AS avg_nodes
         FROM RelevantProfilerProcesses
-    """
-    ).strip()
+    """).strip()
 
-    NODES_CORES_SUMMARY_GRAPH = dedent(
-        """
+    NODES_CORES_SUMMARY_GRAPH = dedent("""
          WITH IntervalQuery AS (
             SELECT time_interval
             FROM generate_series(%(start_time)s::TIMESTAMP, %(end_time)s::TIMESTAMP, %(interval_gap)s) AS time_interval
@@ -433,20 +362,16 @@ class AggregationSQLQueries:
         FROM     RelevantProfilerProcesses
         GROUP BY RelevantProfilerProcesses.start_time, RelevantProfilerProcesses.end_time
         ORDER BY start_time
-            """
-    ).strip()
+            """).strip()
 
-    GET_SNAPSHOT = dedent(
-        """
+    GET_SNAPSHOT = dedent("""
         SELECT ProfilerSnapshots.start_time, ProfilerSnapshots.end_time, ProfilerSnapshots.filter_content,
         MinesweeperFrames.start, MinesweeperFrames.level, MinesweeperFrames.duration FROM ProfilerSnapshots
         INNER JOIN MinesweeperFrames ON MinesweeperFrames.snapshot = ProfilerSnapshots.id
         WHERE ProfilerSnapshots.id = %(snapshot_id)s AND NOT ProfilerSnapshots.hidden
-    """
-    ).strip()
+    """).strip()
 
-    SERVICES_NODES_CORES_SUMMARY = dedent(
-        """
+    SERVICES_NODES_CORES_SUMMARY = dedent("""
         WITH RelevantProfilerProcesses AS (
             SELECT ProfilerProcesses.service, ProfilerProcesses.instance_run, ProfilerProcesses.last_seen, ProfilerProcesses.ts
             FROM ProfilerProcesses
@@ -470,11 +395,9 @@ class AggregationSQLQueries:
         )
         SELECT instances, cores, services
         FROM ServicesCoresNodes;
-        """
-    ).strip()
+        """).strip()
 
-    SERVICES_SUMMARY = dedent(
-        """
+    SERVICES_SUMMARY = dedent("""
         -- get latest services that were visible during `visible_hours`(30 days) period from hourly aggregated table
         WITH LatestServices AS (
             SELECT Services.ID AS service_id,
@@ -547,5 +470,4 @@ class AggregationSQLQueries:
         INNER JOIN Services ON Services.ID = AllServices.service_id
         INNER JOIN ProfilerVersions ON ProfilerVersions.ID = AllServices.lowest_agent_version
         GROUP BY Services.ID
-        """
-    ).strip()
+        """).strip()

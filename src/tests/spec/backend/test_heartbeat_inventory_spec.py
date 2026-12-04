@@ -26,6 +26,7 @@ from pathlib import Path
 _SRC_ROOT = Path(__file__).resolve().parents[3]
 _MOD_PATH = _SRC_ROOT / "gprofiler-dev" / "gprofiler_dev" / "heartbeat_inventory.py"
 _spec = importlib.util.spec_from_file_location("heartbeat_inventory_under_test", _MOD_PATH)
+assert _spec is not None and _spec.loader is not None
 hi = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(hi)
 

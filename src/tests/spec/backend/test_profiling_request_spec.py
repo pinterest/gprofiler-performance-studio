@@ -38,8 +38,8 @@ pytest.importorskip("pydantic", reason="pydantic is required for the ProfilingRe
 pytest.importorskip("humps", reason="pyhumps is required for the ProfilingRequest spec tests")
 
 try:
-    from pydantic import ValidationError
     from backend.models.metrics_models import ProfilingRequest
+    from pydantic import ValidationError
 except Exception as exc:  # pragma: no cover - environment guard
     pytest.skip(f"backend.models.metrics_models not importable: {exc}", allow_module_level=True)
 

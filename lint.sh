@@ -32,4 +32,5 @@ isort --settings-path "$CURRENT_DIR/.isort.cfg" $isort_extra_args "$CURRENT_DIR/
 
 black --line-length 120 $black_extra_args --exclude ".*venv.*" "$CURRENT_DIR/src"
 flake8 --config "$CURRENT_DIR/.flake8" "$CURRENT_DIR/src"
-mypy "$CURRENT_DIR" --exclude ".*venv.*"
+# --exclude replaces the exclude= line in mypy.ini, so keep both in sync.
+mypy "$CURRENT_DIR" --exclude ".*venv.*|gprofiler-dev/setup.py|src/gprofiler/backend/models/common.py|conftest.py|deploy/k8s-sandbox/"
