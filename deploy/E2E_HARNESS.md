@@ -231,7 +231,7 @@ Kubernetes node's container runtime.
 No services required; runs in seconds.
 
 ```bash
-# studio backend spec (request builder, PMU/capacity, profiling-request logic)
+# studio backend spec (request builder, PMU events, profiling-request logic)
 pytest -q gprofiler-performance-studio/src/tests/spec
 # studio frontend unit tests
 cd gprofiler-performance-studio/src/gprofiler/frontend && node --test

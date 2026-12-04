@@ -455,6 +455,10 @@ backend calls `DBManager.auto_subscribe_host_to_service(hostname, service_name)`
 - A host-level stop issued while a service subscription is active will keep that
   host stopped only until its command state is cleared; durable per-host opt-out
   within a subscription is future work.
+- The start host limit (`MAX_START_REQUEST_HOSTS`, see AT-S10) is checked when a
+  subscription is created, against the hosts the service has then. Hosts that
+  auto-enroll later are not counted, so a subscription can grow past the limit
+  as the service scales out.
 
 ## UI Design
 
@@ -472,6 +476,10 @@ The same page also supports:
 - scope-aware filters
 - tab counts derived from active inventory
 - scope-aware selection summaries in the confirmation dialog
+- the number of hosts the selection resolves to, from a dry run, in the
+  confirmation dialog; a start above `START_CONFIRMATION_HOSTS` hosts asks for a
+  second confirmation, and one above `MAX_START_REQUEST_HOSTS` cannot be
+  submitted
 - reuse of the existing bulk start/stop workflow
 
 ## Freshness Rules
@@ -523,6 +531,9 @@ row is deleted.
 | `idle_session_timeout` (DB role) | — | Reaps idle per-thread connections server-side |
 | `GPROFILER_WORKLOAD_SNAPSHOT_REFRESH_MINUTES` (periodic worker) | `1` | Minutes between precompute builds (1–60); bounds the added staleness of unfiltered reads. Sized for the fleet, see below |
 | `GPROFILER_INVENTORY_PRUNE_AFTER` (periodic worker) | `1 hour` | Time without a beat before a host's inventory is pruned (every 10 minutes); keep well above the freshness window |
+| `MAX_START_REQUEST_HOSTS` | `1000` | Most hosts one start request, or all the starts of one bulk call, may resolve to (AT-S10). Size it to what indexing absorbs on top of the steady load |
+| `START_CONFIRMATION_HOSTS` | `100` | Starts above this many hosts ask for a second confirmation in the UI |
+| `PROFILING_SUPPORT_CONTACT` | `the gProfiler support team` | Named in the start host limit error as the contact for service- or cluster-wide profiling |
 
 The default for `GPROFILER_POSTGRES_CONN_PER_THREAD` is `FALSE`, so a deployment
 that does not set it runs one connection per worker **process** and serializes
@@ -623,6 +634,13 @@ window referenced below is the active-host heartbeat window
 - **AT-S9 — PMU validation.** *Given* requested perf events that a target host
   does not report in `supported_perf_events`, *When* a start is submitted with
   perf enabled, *Then* the API rejects it with a clear per-host validation error.
+- **AT-S10 — Start host limit.** *Given* a start request that resolves to more
+  than `MAX_START_REQUEST_HOSTS` hosts, or a bulk call whose starts together do,
+  *When* it is submitted (dry run or not), *Then* the API responds `422` with a message
+  naming the host count, the limit, and `PROFILING_SUPPORT_CONTACT`, and no
+  command is created. A stop is never limited. A dry run that passes returns the
+  resolved host count and `requires_confirmation` when the starts exceed
+  `START_CONFIRMATION_HOSTS`.
 
 ### Continuous service subscriptions & auto-enrollment
 

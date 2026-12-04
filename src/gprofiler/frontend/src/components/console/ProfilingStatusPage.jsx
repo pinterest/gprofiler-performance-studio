@@ -24,6 +24,7 @@ import { ICONS_NAMES } from '../common/icon/iconsData';
 import MuiTable from '../common/dataDisplay/table/MuiTable';
 import ProfilingHeader from './header/ProfilingHeader';
 import ProfilingTopPanel from './header/ProfilingTopPanel';
+import { errorMessageFromResponse, hostCountLabel, INITIAL_DRY_RUN, summarizeDryRun } from './profilingDryRun.mjs';
 import { buildProfilingRequests } from './profilingRequestBuilder.mjs';
 
 const DEFAULT_PROFILING_FREQUENCY = 11;
@@ -391,12 +392,9 @@ const ProfilingStatusPage = () => {
         selectedRows: [],
         serviceGroups: {},
     });
-    const [dryRunValidation, setDryRunValidation] = useState({
-        isValidating: false,
-        isValid: false,
-        errors: [],
-    });
-    const [snackbar, setSnackbar] = useState({ open: false, message: '' });
+    const [dryRunValidation, setDryRunValidation] = useState(INITIAL_DRY_RUN);
+    const [largeStartConfirmOpen, setLargeStartConfirmOpen] = useState(false);
+    const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
 
     const columns = useMemo(() => getScopeColumns(activeScope), [activeScope]);
 
@@ -427,9 +425,9 @@ const ProfilingStatusPage = () => {
         };
         try {
             localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
-            setSnackbar({ open: true, message: 'Configuration saved' });
+            setSnackbar({ open: true, message: 'Configuration saved', severity: 'success' });
         } catch (error) {
-            setSnackbar({ open: true, message: 'Failed to save configuration' });
+            setSnackbar({ open: true, message: 'Failed to save configuration', severity: 'error' });
         }
     }, [duration, enablePerfSpect, maxProcesses, profilerConfigs, profilingFrequency, profilingMode]);
 
@@ -622,7 +620,7 @@ const ProfilingStatusPage = () => {
 
     const executeDryRun = useCallback((action, selectedRows) => {
         const { requests } = buildRequests(action, selectedRows);
-        setDryRunValidation({ isValidating: true, isValid: false, errors: [] });
+        setDryRunValidation({ ...INITIAL_DRY_RUN, isValidating: true });
 
         fetch(DATA_URLS.POST_PROFILING_REQUEST_BULK, {
             method: 'POST',
@@ -632,30 +630,14 @@ const ProfilingStatusPage = () => {
             .then((res) => {
                 if (!res.ok) {
                     return res.json().then((errData) => {
-                        if (errData.detail && Array.isArray(errData.detail)) {
-                            throw new Error(errData.detail.map((err) => err.msg || JSON.stringify(err)).join('; '));
-                        }
-                        throw new Error(errData.detail || `Validation failed with status ${res.status}`);
+                        throw new Error(errorMessageFromResponse(errData, res.status));
                     });
                 }
                 return res.json();
             })
-            .then((bulkResponse) => {
-                const errors = (bulkResponse.results || [])
-                    .filter((result) => !result.success)
-                    .map((result) => `${result.service_name}: ${result.error}`);
-                setDryRunValidation({
-                    isValidating: false,
-                    isValid: (bulkResponse.failed_count || 0) === 0,
-                    errors,
-                });
-            })
+            .then((bulkResponse) => setDryRunValidation(summarizeDryRun(bulkResponse)))
             .catch((error) => {
-                setDryRunValidation({
-                    isValidating: false,
-                    isValid: false,
-                    errors: [error.message],
-                });
+                setDryRunValidation({ ...INITIAL_DRY_RUN, errors: [error.message] });
             });
     }, [buildRequests]);
 
@@ -676,22 +658,49 @@ const ProfilingStatusPage = () => {
         const { requests } = buildRequests(action, selectedRows);
 
         setConfirmationDialog({ open: false, action: null, selectedRows: [], serviceGroups: {} });
-        setDryRunValidation({ isValidating: false, isValid: false, errors: [] });
+        setDryRunValidation(INITIAL_DRY_RUN);
+        setLargeStartConfirmOpen(false);
 
         fetch(DATA_URLS.POST_PROFILING_REQUEST_BULK, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ requests, dry_run: false }),
-        }).then(() => {
-            fetchProfilingStatus(appliedFilters, activeScope);
-            setSelectionModel([]);
-            setEnablePerfSpect(false);
-        });
+        })
+            .then((res) => {
+                if (!res.ok) {
+                    return res.json().then((errData) => {
+                        throw new Error(errorMessageFromResponse(errData, res.status));
+                    });
+                }
+                return res.json().then((bulkResponse) => {
+                    const { errors } = summarizeDryRun(bulkResponse);
+                    if (errors.length > 0) {
+                        throw new Error(errors.join('\n'));
+                    }
+                });
+            })
+            .catch((error) => {
+                setSnackbar({ open: true, message: `Profiling ${action} failed: ${error.message}`, severity: 'error' });
+            })
+            .finally(() => {
+                fetchProfilingStatus(appliedFilters, activeScope);
+                setSelectionModel([]);
+                setEnablePerfSpect(false);
+            });
+    };
+
+    const handleConfirmClick = () => {
+        if (dryRunValidation.requiresConfirmation) {
+            setLargeStartConfirmOpen(true);
+            return;
+        }
+        executeProfilingAction();
     };
 
     const handleDialogClose = () => {
         setConfirmationDialog({ open: false, action: null, selectedRows: [], serviceGroups: {} });
-        setDryRunValidation({ isValidating: false, isValid: false, errors: [] });
+        setDryRunValidation(INITIAL_DRY_RUN);
+        setLargeStartConfirmOpen(false);
     };
 
     return (
@@ -819,6 +828,12 @@ const ProfilingStatusPage = () => {
                             <Typography variant="body2" color="success.dark">
                                 ✓ Validation successful
                             </Typography>
+                            {dryRunValidation.hostCount !== null && (
+                                <Typography variant="body2" color="success.dark" sx={{ mt: 0.5 }}>
+                                    This request will {confirmationDialog.action} profiling on{' '}
+                                    <strong>{hostCountLabel(dryRunValidation.hostCount)}</strong>.
+                                </Typography>
+                            )}
                         </Box>
                     )}
                     {!dryRunValidation.isValidating && !dryRunValidation.isValid && dryRunValidation.errors.length > 0 && (
@@ -919,7 +934,7 @@ const ProfilingStatusPage = () => {
                 <DialogActions>
                     <Button onClick={handleDialogClose}>Cancel</Button>
                     <Button
-                        onClick={executeProfilingAction}
+                        onClick={handleConfirmClick}
                         color={confirmationDialog.action === 'start' ? 'success' : 'error'}
                         variant="contained"
                         disabled={dryRunValidation.isValidating || !dryRunValidation.isValid}
@@ -929,17 +944,39 @@ const ProfilingStatusPage = () => {
                 </DialogActions>
             </Dialog>
 
+            <Dialog open={largeStartConfirmOpen} onClose={() => setLargeStartConfirmOpen(false)} maxWidth="sm">
+                <DialogTitle>
+                    <Typography variant="h6">Profile {hostCountLabel(dryRunValidation.hostCount || 0)}?</Typography>
+                </DialogTitle>
+                <DialogContent>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                        This will start profiling on <strong>{hostCountLabel(dryRunValidation.hostCount || 0)}</strong>{' '}
+                        across {Object.keys(confirmationDialog.serviceGroups).join(', ')}.
+                    </Typography>
+                    <Typography variant="body2" color="text.secondary">
+                        Every profiled host sends profiles to the backend, so large starts add load for all users.
+                        Narrow the selection if you do not need all of these hosts.
+                    </Typography>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setLargeStartConfirmOpen(false)}>Back</Button>
+                    <Button onClick={executeProfilingAction} color="warning" variant="contained">
+                        Profile {hostCountLabel(dryRunValidation.hostCount || 0)}
+                    </Button>
+                </DialogActions>
+            </Dialog>
+
             <Snackbar
                 open={snackbar.open}
-                autoHideDuration={3000}
-                onClose={() => setSnackbar({ open: false, message: '' })}
+                autoHideDuration={snackbar.severity === 'error' ? 10000 : 3000}
+                onClose={() => setSnackbar({ ...snackbar, open: false })}
                 anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
             >
                 <Alert
-                    onClose={() => setSnackbar({ open: false, message: '' })}
-                    severity="success"
+                    onClose={() => setSnackbar({ ...snackbar, open: false })}
+                    severity={snackbar.severity || 'success'}
                     variant="filled"
-                    sx={{ width: '100%' }}
+                    sx={{ width: '100%', whiteSpace: 'pre-line' }}
                 >
                     {snackbar.message}
                 </Alert>

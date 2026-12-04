@@ -19,8 +19,9 @@ import math
 import uuid
 from datetime import datetime, timedelta, timezone
 from logging import getLogger
-from typing import List, Optional
+from typing import Dict, List, Optional
 
+from backend.config import MAX_START_REQUEST_HOSTS, PROFILING_SUPPORT_CONTACT, START_CONFIRMATION_HOSTS
 from backend.models.filters_models import FilterTypes
 from backend.models.flamegraph_models import FGParamsBaseModel
 from backend.models.metrics_models import (
@@ -47,7 +48,7 @@ from backend.models.metrics_models import (
     ProfilingResponse,
     SampleCount,
 )
-from backend.utils.dynamic_profiling_utils import validate_profiling_capacity, validate_pmu_events, validate_async_profiler_config
+from backend.utils.dynamic_profiling_utils import validate_pmu_events, validate_async_profiler_config
 from backend.utils.filters_utils import get_rql_first_eq_key, get_rql_only_for_one_key, get_rql_all_eq_values
 from backend.utils.notifications import SlackNotifier
 from backend.utils.request_utils import flamegraph_base_request_params, get_metrics_response, get_query_response
@@ -353,6 +354,40 @@ def get_html_metadata(
     return HTMLMetadata(content=html_content)
 
 
+def _resolve_profiling_targets(
+    profiling_request: ProfilingRequest, db_manager: DBManager
+) -> Dict[str, Optional[List[int]]]:
+    """Resolve a request's targets to {hostname: pids}; 422 when a workload selector matches no active host."""
+    target_entities = [entity.dict() for entity in (profiling_request.target_entities or [])]
+    target_scope = profiling_request.target_scope or "host"
+    if not target_entities and target_scope == "host":
+        return profiling_request.target_hosts or {}
+    resolved_target_hosts = db_manager.resolve_workload_targets(
+        service_name=profiling_request.service_name,
+        target_scope=target_scope,
+        target_entities=target_entities,
+    )
+    if not resolved_target_hosts:
+        raise HTTPException(
+            status_code=422,
+            detail=f"No active targets were resolved for scope '{target_scope}' in service '{profiling_request.service_name}'",
+        )
+    return resolved_target_hosts
+
+
+def _start_host_limit_error(host_count: int, service_names: List[str]) -> Optional[str]:
+    """The message that rejects a start resolving to more than MAX_START_REQUEST_HOSTS hosts, or None."""
+    if host_count <= MAX_START_REQUEST_HOSTS:
+        return None
+    services = ", ".join(sorted(set(service_names)))
+    return (
+        f"This start would profile {host_count} hosts ({services}); "
+        f"the limit is {MAX_START_REQUEST_HOSTS} hosts per start request.\n"
+        "Narrow the scope (namespace, workload, pod, container or host) and try again.\n"
+        f"To profile a whole service or cluster, contact {PROFILING_SUPPORT_CONTACT}."
+    )
+
+
 @router.post("/profile_request", response_model=ProfilingResponse)
 def create_profiling_request(profiling_request: ProfilingRequest) -> ProfilingResponse:
     """
@@ -372,7 +407,18 @@ def create_profiling_request(profiling_request: ProfilingRequest) -> ProfilingRe
       - If only one PID remains, convert to host-level stop
       - If multiple PIDs remain, update command with remaining PIDs
     - Host-level stop: Stop entire profiling session for the host
+
+    A start that resolves to more than MAX_START_REQUEST_HOSTS hosts is rejected with 422,
+    dry runs included; stops are never limited.
     """
+    return _submit_profiling_request(profiling_request)
+
+
+def _submit_profiling_request(
+    profiling_request: ProfilingRequest,
+    resolved_target_hosts: Optional[Dict[str, Optional[List[int]]]] = None,
+) -> ProfilingResponse:
+    """Body of create_profiling_request; the bulk route passes the targets it already resolved."""
     try:
         # Log the profiling request
         logger.info(
@@ -393,18 +439,20 @@ def create_profiling_request(profiling_request: ProfilingRequest) -> ProfilingRe
 
         target_entities = [entity.dict() for entity in (profiling_request.target_entities or [])]
         target_scope = profiling_request.target_scope or "host"
-        resolved_target_hosts = profiling_request.target_hosts or {}
-        if target_entities or target_scope != "host":
-            resolved_target_hosts = db_manager.resolve_workload_targets(
-                service_name=profiling_request.service_name,
-                target_scope=target_scope,
-                target_entities=target_entities,
-            )
-            if not resolved_target_hosts:
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"No active targets were resolved for scope '{target_scope}' in service '{profiling_request.service_name}'",
+        if resolved_target_hosts is None:
+            resolved_target_hosts = _resolve_profiling_targets(profiling_request, db_manager)
+        host_count = len(resolved_target_hosts)
+        is_start = profiling_request.request_type == "start"
+
+        if is_start:
+            limit_error = _start_host_limit_error(host_count, [profiling_request.service_name])
+            if limit_error:
+                logger.warning(
+                    f"Rejected start for service {profiling_request.service_name}: {host_count} hosts "
+                    f"(scope {target_scope}) exceed MAX_START_REQUEST_HOSTS={MAX_START_REQUEST_HOSTS}"
                 )
+                raise HTTPException(status_code=422, detail=limit_error)
+        requires_confirmation = is_start and host_count > START_CONFIRMATION_HOSTS
 
         # Handle dry run requests.
         # No DB changes, just validate and return success.
@@ -415,6 +463,8 @@ def create_profiling_request(profiling_request: ProfilingRequest) -> ProfilingRe
                 request_id=None,
                 command_ids=[],
                 estimated_completion_time=None,
+                resolved_host_count=host_count,
+                requires_confirmation=requires_confirmation,
             )
 
         request_id = str(uuid.uuid4())
@@ -558,6 +608,8 @@ def create_profiling_request(profiling_request: ProfilingRequest) -> ProfilingRe
             request_id=request_id,
             command_ids=command_ids,
             estimated_completion_time=completion_time,
+            resolved_host_count=host_count,
+            requires_confirmation=requires_confirmation,
         )
 
     except HTTPException:
@@ -579,12 +631,14 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
 
     Benefits over multiple single requests:
     - Single API call reduces network overhead
-    - Atomic capacity validation across all requests
+    - One start host limit across all requests: when their starts together resolve to more
+      than MAX_START_REQUEST_HOSTS hosts, the whole call is rejected with 422
     - Better rate limiting control
     - Partial success/failure reporting per request
 
     Each request in the bulk operation is validated independently, and the response
-    includes detailed results for each request, including successes and failures.
+    includes detailed results for each request, including successes and failures, plus
+    the resolved host count and whether the UI should ask for an extra confirmation.
 
     Returns:
         BulkProfilingResponse with individual results for each request
@@ -598,13 +652,6 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
         # Initialize database manager
         db_manager = DBManager()
 
-        # Validate profiling capacity across all requests in the bulk operation
-        is_valid, error_message, target_hostnames = validate_profiling_capacity(
-            bulk_profiling_request=bulk_request,
-            db_manager=db_manager,
-            service_name=None  # Validate globally across all services
-        )
-
         # Validate PMU events support across all requests
         is_valid, error_message = validate_pmu_events(
             bulk_profiling_request=bulk_request,
@@ -613,7 +660,7 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
 
         if not is_valid:
             logger.warning(
-                f"Bulk profiling capacity validation failed: {error_message}"
+                f"Bulk profiling PMU events validation failed: {error_message}"
             )
             # Return structured error response
             return JSONResponse(
@@ -651,19 +698,58 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
                 }
             )
 
-        logger.info(
-            f"Bulk profiling capacity validated successfully. Total target hosts: {len(target_hostnames)}"
+        # Resolve every request once; a request that fails to resolve fails on its own below.
+        resolved: List[Optional[Dict[str, Optional[List[int]]]]] = []
+        resolve_errors: List[Optional[Exception]] = []
+        for profiling_request in bulk_request.requests:
+            try:
+                resolved.append(_resolve_profiling_targets(profiling_request, db_manager))
+                resolve_errors.append(None)
+            except Exception as resolve_exc:
+                resolved.append(None)
+                resolve_errors.append(resolve_exc)
+
+        start_indexes = [
+            index
+            for index, profiling_request in enumerate(bulk_request.requests)
+            if profiling_request.request_type == "start" and resolved[index] is not None
+        ]
+        start_host_count = sum(len(resolved[index]) for index in start_indexes)
+        total_resolved_hosts = sum(len(targets) for targets in resolved if targets is not None)
+
+        limit_error = _start_host_limit_error(
+            start_host_count, [bulk_request.requests[index].service_name for index in start_indexes]
         )
+        if limit_error:
+            logger.warning(
+                f"Rejected bulk profiling request: its starts resolve to {start_host_count} hosts, "
+                f"exceeding MAX_START_REQUEST_HOSTS={MAX_START_REQUEST_HOSTS}"
+            )
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "detail": [
+                        {
+                            "loc": ["body", "requests"],
+                            "msg": limit_error,
+                            "type": "value_error"
+                        }
+                    ]
+                }
+            )
+
+        logger.info(f"Bulk profiling request resolved to {total_resolved_hosts} hosts ({start_host_count} to start)")
 
         results: List[BulkProfilingRequestResult] = []
         successful_count = 0
         failed_count = 0
 
-        # Process each request individually by calling create_profiling_request
+        # Process each request individually with the single-request logic
         for index, profiling_request in enumerate(bulk_request.requests):
             try:
-                # Call the existing single request endpoint logic
-                response = create_profiling_request(profiling_request)
+                if resolve_errors[index] is not None:
+                    raise resolve_errors[index]
+                response = _submit_profiling_request(profiling_request, resolved[index])
                 
                 # Record successful result
                 result = BulkProfilingRequestResult(
@@ -677,7 +763,7 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
                 successful_count += 1
 
             except HTTPException as http_exc:
-                # Handle HTTP exceptions from create_profiling_request
+                # Handle HTTP exceptions from the single-request logic
                 logger.warning(
                     f"Failed to process bulk request at index {index} for service {profiling_request.service_name}: {http_exc.detail}"
                 )
@@ -715,7 +801,9 @@ def create_bulk_profiling_requests(bulk_request: BulkProfilingRequest) -> BulkPr
             total_submitted=len(bulk_request.requests),
             successful_count=successful_count,
             failed_count=failed_count,
-            results=results
+            results=results,
+            total_resolved_hosts=total_resolved_hosts,
+            requires_confirmation=start_host_count > START_CONFIRMATION_HOSTS,
         )
 
     except Exception as e:
