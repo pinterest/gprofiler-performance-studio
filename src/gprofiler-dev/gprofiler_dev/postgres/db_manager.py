@@ -2483,6 +2483,23 @@ class DBManager(metaclass=Singleton):
                     ELSE c.status::text
                 END AS profiling_status"""
 
+    @staticmethod
+    def _service_name_predicate(column: str, service_names: List[str], exact_match: bool) -> Tuple[str, Dict[str, Any]]:
+        """The service filter as a predicate on ``column`` plus its bound parameters.
+
+        Shared by the live queries and the precomputed-store readers so both match the
+        same services.
+        """
+        if exact_match:
+            return f"{column} = ANY(%(service_names)s)", {"service_names": service_names}
+        params: Dict[str, Any] = {}
+        ors = []
+        for idx, service_name in enumerate(service_names):
+            key = f"svc_{idx}"
+            ors.append(f"{column} ILIKE %({key})s")
+            params[key] = f"%{service_name}%"
+        return "(" + " OR ".join(ors) + ")", params
+
     def _workload_filter_spec(
         self,
         service_names: Optional[List[str]],
@@ -2540,16 +2557,8 @@ class DBManager(metaclass=Singleton):
 
         service_filter = "TRUE"
         if service_names:
-            if exact_match:
-                service_filter = "fh.service_name = ANY(%(service_names)s)"
-                params["service_names"] = service_names
-            else:
-                ors = []
-                for idx, service_name in enumerate(service_names):
-                    key = f"svc_{idx}"
-                    ors.append(f"fh.service_name ILIKE %({key})s")
-                    params[key] = f"%{service_name}%"
-                service_filter = "(" + " OR ".join(ors) + ")"
+            service_filter, service_params = self._service_name_predicate("fh.service_name", service_names, exact_match)
+            params.update(service_params)
 
         add_partial("hostname", hostnames, "host")
         add_partial("ip_address", ip_addresses, "ip")
@@ -2591,9 +2600,12 @@ class DBManager(metaclass=Singleton):
             WHERE fh.heartbeat_timestamp > NOW() - INTERVAL '{WORKLOAD_FRESH_INTERVAL}'
               AND {service_filter}
         ),
-        current_commands AS (
+        current_commands AS NOT MATERIALIZED (
             -- ProfilingCommands is UNIQUE (hostname, service_name), so it is already
             -- one row per host/service; no window/dedup needed.
+            -- NOT MATERIALIZED: queries that reference this CTE twice would otherwise get it
+            -- materialized, and the per-entity hydrate LATERAL would then re-scan every
+            -- command for each joined row instead of probing unique_profiling_command_per_host.
             SELECT hostname, service_name, command_type, status, combined_config
             FROM ProfilingCommands
         )"""
@@ -2855,10 +2867,55 @@ class DBManager(metaclass=Singleton):
         }
         return tab_counts, (by_scope.get("active_hosts") or 0)
 
+    def _precomputed_service_tab_counts(
+        self, service_match: Tuple[str, Dict[str, Any]]
+    ) -> Optional[Tuple[Dict[str, int], int]]:
+        """Tab counts + active_hosts for a request filtered to the services in ``service_match``.
+
+        Sums the matching rows of workload_service_tab_counts (every tab count is keyed by
+        service). active_hosts is the sum of the host counts, which counts a hostname that
+        beats under two matching services twice (none do in practice; the UI does not show
+        it). Returns ``None`` -- fall back to the live path -- while the store is missing or
+        has not been built since the migration.
+        """
+        predicate, params = service_match
+        query = f"""
+        SELECT COUNT(*) AS service,
+               COALESCE(SUM(host), 0) AS host,
+               COALESCE(SUM(namespace), 0) AS namespace,
+               COALESCE(SUM(pod), 0) AS pod,
+               COALESCE(SUM(container), 0) AS container,
+               COALESCE(SUM(process), 0) AS process,
+               EXISTS (SELECT 1 FROM workload_service_tab_counts) AS built
+        FROM workload_service_tab_counts
+        WHERE {predicate}
+        """
+        try:
+            rows = self.db.execute(query, params, one_value=False, return_dict=True, fetch_all=True)
+        except Exception:
+            return None
+        if not rows or not rows[0]["built"]:
+            return None
+        row = rows[0]
+        tab_counts = {
+            scope: int(row[scope]) for scope in ("service", "namespace", "host", "pod", "container", "process")
+        }
+        return tab_counts, tab_counts["host"]
+
     def _precomputed_scope_rows(
-        self, scope: str, page: int, page_size: int, sort_by: Optional[str], sort_order: str
+        self,
+        scope: str,
+        page: int,
+        page_size: int,
+        sort_by: Optional[str],
+        sort_order: str,
+        service_match: Optional[Tuple[str, Dict[str, Any]]] = None,
     ) -> Tuple[List[Dict[str, Any]], int]:
-        """Read a page of grouped rows for a coarse scope from workload_scope_summary."""
+        """Read a page of grouped rows for a coarse scope from workload_scope_summary.
+
+        ``service_match`` restricts the rows to the matching services; their rows are the
+        same as the live query's, since a service filter keeps or drops whole groups.
+        """
         key_cols = self._WORKLOAD_SCOPE_KEYS.get(scope, self._WORKLOAD_SCOPE_KEYS["service"])
         direction = "DESC" if str(sort_order).lower() == "desc" else "ASC"
         sort_col = None
@@ -2868,14 +2925,15 @@ class DBManager(metaclass=Singleton):
             sort_col = self._WORKLOAD_SORT_ALIAS[sort_by]
         # Deterministic order: requested sort (if any) then the precomputed key order.
         order_by = (f"{sort_col} {direction} NULLS LAST, sort_seq ASC" if sort_col else "sort_seq ASC")
+        service_where, service_params = (f" AND {service_match[0]}", service_match[1]) if service_match else ("", {})
         query = f"""
         SELECT *, COUNT(*) OVER () AS total_groups
         FROM workload_scope_summary
-        WHERE scope = %(scope)s
+        WHERE scope = %(scope)s{service_where}
         ORDER BY {order_by}
         LIMIT %(page_size)s OFFSET %(offset)s
         """
-        params = {"scope": scope, "page_size": page_size, "offset": page * page_size}
+        params = {**service_params, "scope": scope, "page_size": page_size, "offset": page * page_size}
         db_rows = self.db.execute(query, params, one_value=False, return_dict=True, fetch_all=True)
         total_count = db_rows[0]["total_groups"] if db_rows else 0
         rows = [self._build_workload_row(db_row, scope, key_cols) for db_row in db_rows or []]
@@ -3128,40 +3186,31 @@ class DBManager(metaclass=Singleton):
             pids=pids,
         )
 
-        # Fast path: with no filters, serve from the precomputed store (rebuilt every
-        # ~30s by the periodic worker). Counts + coarse-scope rows come from the Layer 2
-        # summaries; host/container/process rows still use the (fast) live grouped query.
-        # Falls back to the fully live path when the store has not been built yet.
-        no_filters = not spec["conditions"] and spec["service_filter"] == "TRUE"
-        if no_filters:
-            precomputed = self._precomputed_tab_counts()
-            if precomputed is not None:
-                tab_counts, active_hosts = precomputed
-                if scope in self._WORKLOAD_SUMMARY_SCOPES:
-                    rows, total_count = self._precomputed_scope_rows(
-                        scope, page, page_size, sort_by, sort_order
-                    )
-                else:
-                    rows, total_count = self._query_workload_groups(
-                        scope, spec, page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order
-                    )
-                return {
-                    "scope": scope,
-                    "rows": rows,
-                    "tab_counts": tab_counts,
-                    "active_hosts": active_hosts,
-                    "inventory_pending_hosts": self.count_inventory_pending_hosts(),
-                    "total_count": total_count,
-                    "page": page,
-                    "page_size": page_size,
-                }
+        # Fast path: with no filters, or with only a service filter, serve from the
+        # precomputed store (rebuilt every GPROFILER_WORKLOAD_SNAPSHOT_REFRESH_MINUTES by the
+        # periodic worker). Counts + coarse-scope rows come from the Layer 2 summaries;
+        # host/container/process rows still use the live grouped query. Any other filter,
+        # or a store that has not been built yet, takes the fully live path.
+        precomputed = None
+        service_match = None
+        if not spec["conditions"]:
+            if spec["service_filter"] == "TRUE":
+                precomputed = self._precomputed_tab_counts()
+            else:
+                service_match = self._service_name_predicate("service_name", service_names, exact_match)
+                precomputed = self._precomputed_service_tab_counts(service_match)
 
-        # Filtered (or store-not-built) path: tiered counts + live grouped query.
-        tab_counts, active_hosts = self._workload_tab_counts(spec)
+        if precomputed is not None:
+            tab_counts, active_hosts = precomputed
+        else:
+            tab_counts, active_hosts = self._workload_tab_counts(spec)
 
-        rows, total_count = self._query_workload_groups(
-            scope, spec, page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order
-        )
+        if precomputed is not None and scope in self._WORKLOAD_SUMMARY_SCOPES:
+            rows, total_count = self._precomputed_scope_rows(scope, page, page_size, sort_by, sort_order, service_match)
+        else:
+            rows, total_count = self._query_workload_groups(
+                scope, spec, page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order
+            )
 
         return {
             "scope": scope,

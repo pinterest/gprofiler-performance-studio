@@ -31,7 +31,7 @@ The heartbeat system enables remote control of gProfiler agents through a simple
 └─────────────────────────────┘                               │                          │
              │                                                │  - PMU event validation  │
              │ profile data                                   │  - Slack notifications   │
-             ▼                                                │  - Capacity enforcement  │
+             ▼                                                │  - Start host limit      │
 ┌─────────────────┐                                          └────────────┬─────────────┘
 │  Profile Data   │                                                       │
 │  (S3/Local)     │                                                       │
@@ -228,15 +228,19 @@ The `profiler_configs` key inside `additional_args` controls which profilers are
   "message": "Start profiling request submitted successfully for service 'my-service' across 2 hosts",
   "request_id": "req-uuid",
   "command_ids": ["cmd-uuid-host1", "cmd-uuid-host2"],
-  "estimated_completion_time": "2026-03-04T10:30:00Z"
+  "estimated_completion_time": "2026-03-04T10:30:00Z",
+  "resolved_host_count": 2,
+  "requires_confirmation": false
 }
 ```
 
 > **Note:** `command_ids` is a list — one UUID per target host. For `"stop"` requests `estimated_completion_time` is `null`. For `dry_run=true`, `request_id` is `null` and `command_ids` is empty.
 
+**Start host limit:** a start whose targets resolve to more than `MAX_START_REQUEST_HOSTS` hosts is rejected with HTTP 422, dry runs included, and nothing is created. The `detail` names the host count and the limit, asks to narrow the scope, and points to `PROFILING_SUPPORT_CONTACT` for service- or cluster-wide profiling. Stops are never limited. `resolved_host_count` is the number of hosts the request resolved to; `requires_confirmation` is `true` for a start above `START_CONFIRMATION_HOSTS`, which the UI uses to ask for an extra confirmation (the API does not enforce it).
+
 ### 2. Bulk Create Profiling Requests
 
-Atomically submit multiple profiling requests. Capacity validation (`MAX_PROFILING_REQUEST_HOSTS`, `MAX_SIMULTANEOUS_PROFILING_HOSTS`) runs once across the entire batch before any individual request is processed.
+Submit multiple profiling requests in one call. The start host limit applies to the **total** of all start requests in the call: every request is resolved first, and when their starts together exceed `MAX_START_REQUEST_HOSTS` the whole call is rejected with HTTP 422 (`detail[].msg`) before any request is processed.
 
 ```http
 POST /api/metrics/profile_request/bulk
@@ -272,9 +276,13 @@ Content-Type: application/json
       "response": { "success": true, "request_id": "...", "command_ids": ["..."] },
       "error": null
     }
-  ]
+  ],
+  "total_resolved_hosts": 2,
+  "requires_confirmation": false
 }
 ```
+
+`total_resolved_hosts` counts the hosts of every request that resolved (starts and stops); `requires_confirmation` is `true` when the starts together exceed `START_CONFIRMATION_HOSTS`.
 
 ### 3. Agent Heartbeat
 
@@ -631,9 +639,9 @@ curl -X POST http://localhost:8000/api/metrics/command_completion \
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MAX_PROFILING_REQUEST_HOSTS` | `20` | Max number of target hosts per single profiling request |
-| `MAX_SIMULTANEOUS_PROFILING_HOSTS` | `10` (%) | Max percentage of the total fleet that can be profiled simultaneously; enforced at bulk-request level |
-| `ACTIVE_HOST_HEARTBEAT_MAX_DELTA_HOURS` | `24` | Hours of inactivity before a host is excluded from capacity calculations |
+| `MAX_START_REQUEST_HOSTS` | `1000` | Max hosts a start request (or all the starts of one bulk call together) may resolve to; larger starts are rejected with 422, dry runs included. Stops are never limited |
+| `START_CONFIRMATION_HOSTS` | `100` | Starts above this many hosts return `requires_confirmation: true`, and the UI asks for an extra confirmation |
+| `PROFILING_SUPPORT_CONTACT` | `the gProfiler support team` | Who the start host limit error tells users to contact for service- or cluster-wide profiling |
 | `SLACK_BOT_TOKEN` | — | If set, Slack notifications are sent on every profiling request |
 | `SLACK_CHANNELS` | `#gprofiler-notifications` | Comma-separated Slack channels for notifications |
 | `METRICS_ENABLED` | `false` | Enable internal SLI metric publishing via ZMQ |
@@ -727,9 +735,9 @@ python3 run_heartbeat_agent.py
    - The command `status` may already be `'sent'` or `'completed'` from a previous heartbeat; only `'pending'` commands are dispatched
    - Ensure no stale `ProfilingCommands` row with `(hostname, service_name)` unique constraint is blocking new commands
 
-4. **Bulk request rejected**
-   - Check `MAX_PROFILING_REQUEST_HOSTS` (default 20) and `MAX_SIMULTANEOUS_PROFILING_HOSTS` (default 10%) limits
-   - The bulk endpoint validates capacity across all requests in the batch before processing any of them
+4. **Start request rejected for too many hosts**
+   - The starts resolve to more than `MAX_START_REQUEST_HOSTS` (default 1000) hosts; for a bulk call the limit applies to all of its starts together
+   - Narrow the scope (namespace, workload, pod, container or host), or split the selection across calls
 
 ### Debug Commands
 
@@ -760,4 +768,4 @@ psql -d gprofiler -c "SELECT hostname, service_name, command_type, status, creat
 2. **Heartbeat Frequency**: Default 30 s balances responsiveness against backend load. Reduce `--heartbeat-interval` for faster command pickup.
 3. **Command Merging**: Multiple profiling requests for the same host are merged into a single `ProfilingCommands` row (max duration, max frequency, union of PIDs). This avoids parallel command dispatch to the same host.
 4. **Connection Pooling**: Use connection pooling (e.g., PgBouncer) for database access at scale.
-5. **Capacity Limits**: `MAX_SIMULTANEOUS_PROFILING_HOSTS` prevents fleet-wide profiling storms; tune this percentage for your environment.
+5. **Start Host Limit**: `MAX_START_REQUEST_HOSTS` keeps a single click from starting a fleet-wide profiling storm that the indexing pipeline cannot absorb; size it to what your ingestion handles on top of the steady load.
