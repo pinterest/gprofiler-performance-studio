@@ -181,9 +181,10 @@ periodic job rather than on the request path.
 |---|---|
 | `workload_snapshot_meta` | Singleton: `active_generation`, `built_at`, `build_duration_ms` |
 | `workload_tab_counts_0` / `_1` | The six scope tab counts plus active-host count |
+| `workload_service_tab_counts_0` / `_1` | The host / namespace / pod / container / process tab counts of each service on its own |
 | `workload_scope_summary_0` / `_1` | Precomputed grouped rows for coarse scopes |
 | `workload_snapshot_0` / `_1` | Denormalized host × container × process flatten — **defined but not currently populated or read** |
-| `workload_snapshot`, `workload_scope_summary`, `workload_tab_counts` | The views readers query; re-pointed on each swap |
+| `workload_snapshot`, `workload_scope_summary`, `workload_tab_counts`, `workload_service_tab_counts` | The views readers query; re-pointed on each swap |
 
 Each object has two physical generations. `refresh_workload_snapshot()` rebuilds
 the inactive generation, then re-points the views and flips
@@ -349,8 +350,16 @@ a lock convoy.
 |---|---|
 | Unfiltered, scope `service` / `namespace` / `pod` | Precomputed `workload_scope_summary` |
 | Tab counts, unfiltered | Precomputed `workload_tab_counts` |
-| Unfiltered, scope `host` / `container` / `process` | Live query |
-| Any filtered request | Live query |
+| Service filter only, scope `service` / `namespace` / `pod` | Precomputed `workload_scope_summary`, restricted to the matching services |
+| Tab counts, service filter only | Sum of the matching services' rows in `workload_service_tab_counts` |
+| Unfiltered or service filter only, scope `host` / `container` / `process` | Live query |
+| Any other filter | Live query |
+
+A service filter (with or without `exact_match`) selects whole services, and every
+tab count is keyed by service, so the counts of a set of services are the sums of
+their own counts and their grouped rows are the unfiltered ones. The response's
+`active_hosts` is then the sum of the host counts, which counts a hostname that
+beats under two matching services twice.
 
 The store is rebuilt every `GPROFILER_WORKLOAD_SNAPSHOT_REFRESH_MINUTES` minutes
 (default 1) by the periodic-tasks worker, guarded by both
@@ -455,6 +464,10 @@ backend calls `DBManager.auto_subscribe_host_to_service(hostname, service_name)`
 - A host-level stop issued while a service subscription is active will keep that
   host stopped only until its command state is cleared; durable per-host opt-out
   within a subscription is future work.
+- The start host limit (`MAX_START_REQUEST_HOSTS`, see AT-S10) is checked when a
+  subscription is created, against the hosts the service has then. Hosts that
+  auto-enroll later are not counted, so a subscription can grow past the limit
+  as the service scales out.
 
 ## UI Design
 
@@ -472,7 +485,13 @@ The same page also supports:
 - scope-aware filters
 - tab counts derived from active inventory
 - scope-aware selection summaries in the confirmation dialog
+- the number of hosts the selection resolves to, from a dry run, in the
+  confirmation dialog; a start above `START_CONFIRMATION_HOSTS` hosts asks for a
+  second confirmation, and one above `MAX_START_REQUEST_HOSTS` cannot be
+  submitted
 - reuse of the existing bulk start/stop workflow
+- a background refresh 30 seconds after each response, held while the browser
+  tab is hidden and run when it is shown again
 
 ## Freshness Rules
 
@@ -482,12 +501,38 @@ active-host window applies to the status page, the precompute build, and target
 resolution, which keeps "what the UI offers" and "what a request can target"
 consistent.
 
-A host that stops reporting altogether keeps its last inventory rows, which no
-reader uses but the precompute build still scans. The periodic-tasks worker
-removes them with `prune_stale_host_inventory` once the host has gone
-`GPROFILER_INVENTORY_PRUNE_AFTER` without a beat, measured against the newest
-beat so an ingest outage prunes nothing. It also clears the host's stored
-digest, so a host that comes back re-sends its full inventory.
+A host that stops reporting altogether leaves rows behind that nothing else
+deletes, so every 10 minutes the periodic-tasks worker runs one cleanup job
+(`prune_stale_data.sh`). It calls one procedure per table, in this order, each
+with its own retention setting; setting one to `off` skips that step. Host and
+agent-process staleness is measured against the newest beat or upload, so an
+ingest outage prunes nothing.
+
+- `prune_stale_host_inventory` removes the inventory rows of a host that has
+  gone `GPROFILER_INVENTORY_PRUNE_AFTER` without a beat. No reader uses them,
+  but the precompute build still scans them. It also clears the host's stored
+  digest, so a host that comes back re-sends its full inventory.
+- `prune_stale_profiling_commands` removes a host's last profiling command once
+  the host has gone `GPROFILER_PROFILING_COMMANDS_PRUNE_AFTER` without a beat
+  and the command was not re-issued in that time. A host that comes back after
+  that is treated like a new host: it gets no command, or joins its service's
+  active service-wide subscription. An explicit per-host start or stop is
+  therefore lost after that long an absence, which is why the default is days
+  rather than hours.
+- `prune_stale_host_heartbeats` removes the `HostHeartbeats` row of a host that
+  has gone `GPROFILER_HOST_HEARTBEATS_PRUNE_AFTER` without a beat, unless the
+  host still has a profiling command: the row is the only record of when the
+  host was last seen, which the command prune relies on. A host that comes back
+  gets a new row. The total host count on the host status page counts these
+  rows, so it covers hosts seen within that window.
+- `prune_old_profiling_executions` removes executions that nothing has touched
+  for `GPROFILER_PROFILING_EXECUTIONS_PRUNE_AFTER`, except those of a host's
+  current command, which a completion report looks up.
+- `prune_stale_profiler_processes` removes agent processes not seen for
+  `GPROFILER_PROFILER_PROCESSES_PRUNE_AFTER`, and those that ran for under 2
+  minutes (crash loops, short-lived containers) once not seen for 7 days. The
+  nodes-and-cores graph reads them, so it shows nothing for older windows and
+  leaves the short-lived ones out of windows older than 7 days.
 
 The window is **15 minutes** by default, set by
 `GPROFILER_WORKLOAD_FRESH_INTERVAL` as a SQL interval string. Because the value
@@ -523,6 +568,13 @@ row is deleted.
 | `idle_session_timeout` (DB role) | — | Reaps idle per-thread connections server-side |
 | `GPROFILER_WORKLOAD_SNAPSHOT_REFRESH_MINUTES` (periodic worker) | `1` | Minutes between precompute builds (1–60); bounds the added staleness of unfiltered reads. Sized for the fleet, see below |
 | `GPROFILER_INVENTORY_PRUNE_AFTER` (periodic worker) | `1 hour` | Time without a beat before a host's inventory is pruned (every 10 minutes); keep well above the freshness window |
+| `GPROFILER_PROFILING_COMMANDS_PRUNE_AFTER` (periodic worker) | `7 days` | Time without a beat (and without a re-issue) before a host's profiling command is pruned (every 10 minutes); a host back after that loses explicit per-host commands |
+| `GPROFILER_HOST_HEARTBEATS_PRUNE_AFTER` (periodic worker) | `1 day` | Time without a beat before a host's `HostHeartbeats` row is pruned, once it has no profiling command (every 10 minutes); keep at or above `ACTIVE_HOST_HEARTBEAT_MAX_DELTA_HOURS` (24 hours) |
+| `GPROFILER_PROFILING_EXECUTIONS_PRUNE_AFTER` (periodic worker) | `30 days` | Time without an update before a profiling execution is pruned, unless it belongs to its host's current command (every 10 minutes) |
+| `GPROFILER_PROFILER_PROCESSES_PRUNE_AFTER` (periodic worker) | `90 days` | Time since last seen before an agent process row is pruned; processes that ran for under 2 minutes go after 7 days (every 10 minutes) |
+| `MAX_START_REQUEST_HOSTS` | `1000` | Most hosts one start request, or all the starts of one bulk call, may resolve to (AT-S10). Size it to what indexing absorbs on top of the steady load |
+| `START_CONFIRMATION_HOSTS` | `100` | Starts above this many hosts ask for a second confirmation in the UI |
+| `PROFILING_SUPPORT_CONTACT` | `the gProfiler support team` | Named in the start host limit error as the contact for service- or cluster-wide profiling |
 
 The default for `GPROFILER_POSTGRES_CONN_PER_THREAD` is `FALSE`, so a deployment
 that does not set it runs one connection per worker **process** and serializes
@@ -623,6 +675,13 @@ window referenced below is the active-host heartbeat window
 - **AT-S9 — PMU validation.** *Given* requested perf events that a target host
   does not report in `supported_perf_events`, *When* a start is submitted with
   perf enabled, *Then* the API rejects it with a clear per-host validation error.
+- **AT-S10 — Start host limit.** *Given* a start request that resolves to more
+  than `MAX_START_REQUEST_HOSTS` hosts, or a bulk call whose starts together do,
+  *When* it is submitted (dry run or not), *Then* the API responds `422` with a message
+  naming the host count, the limit, and `PROFILING_SUPPORT_CONTACT`, and no
+  command is created. A stop is never limited. A dry run that passes returns the
+  resolved host count and `requires_confirmation` when the starts exceed
+  `START_CONFIRMATION_HOSTS`.
 
 ### Continuous service subscriptions & auto-enrollment
 
@@ -679,9 +738,16 @@ window referenced below is the active-host heartbeat window
 - **AT-S23 — Fallback when unbuilt.** *Given* the store has never been built,
   *When* an unfiltered request is served, *Then* the endpoint falls back to the
   live path and returns correct results.
-- **AT-S24 — Filtered reads bypass precompute.** *Given* any filter is supplied,
-  *When* the request is served, *Then* the live path is used and results reflect
-  inventory as of the freshness window, not the last build.
+- **AT-S24 — Filtered reads bypass precompute.** *Given* any filter other than a
+  service filter is supplied, *When* the request is served, *Then* the live path
+  is used and results reflect inventory as of the freshness window, not the last
+  build.
+- **AT-S26 — Service-only filters read the store.** *Given* the store is built
+  and the only filter is a service name, *When* the request is served, *Then* its
+  tab counts and its `service` / `namespace` / `pod` rows come from the store and
+  equal what the live path returns for the same inventory (apart from the
+  representative container / process fields, as for unfiltered reads), and the
+  live path is used while the store is missing or not yet built.
 - **AT-S25 — Concurrent refresh is skipped.** *Given* a refresh is already
   running, *When* the periodic task fires again, *Then* the second invocation
   exits without queueing behind the first.
@@ -698,8 +764,10 @@ window referenced below is the active-host heartbeat window
 - **Beats can be dropped under backpressure.** Buffer overflow drops the beat.
   This is safe only because the freshness window is far larger than the beat
   interval.
-- **Two staleness sources for unfiltered reads.** The freshness window plus the
-  precompute build interval, so an unfiltered tab can lag a filtered one.
+- **Two staleness sources for unfiltered and service-filtered reads.** The
+  freshness window plus the precompute build interval, so their tab counts can lag
+  the live Hosts / Containers / Processes rows shown with them, and a tab served
+  from the store can lag one filtered by anything else.
 - **`workload` scope has no corresponding tab.** It is resolvable as a target
   scope but not listed as a `workload_status` scope.
 - **Layer 1 snapshot is unused.** `workload_snapshot_0/1` exist but are neither

@@ -1,20 +1,26 @@
 #!/usr/bin/env python3
 """
 Integration tests for the ``refresh_workload_snapshot`` procedure
-(scripts/setup/postgres/migrations/single_pass_workload_snapshot_build.sql).
+(scripts/setup/postgres/migrations/single_pass_workload_snapshot_build.sql and
+add_workload_service_tab_counts.sql) and for the workload_status reads served from it.
 
 Each test builds the snapshot from a private copy of the inventory and snapshot tables,
 placed first on the search_path, holding only the hosts the test creates. Expected rows
 are worked out by hand from the inventory below. Needs only Postgres with the schema
-loaded (no backend):
+loaded (no running backend); the workload_status test also imports DBManager, so it is
+skipped where the backend's Python dependencies are not installed:
 
     cd src && python -m pytest tests/integration/backend_db/test_refresh_workload_snapshot.py -v
 """
 
 import json
 import uuid
+from pathlib import Path
 
+import psycopg2.extras
 import pytest
+
+_GPROFILER_DEV = Path(__file__).resolve().parents[3] / "gprofiler-dev"
 
 # hostname: (service, beat age, command as (type, status, combined_config) or None)
 HOSTS = {
@@ -81,7 +87,15 @@ SNAPSHOT_TABLES = (
     "workload_scope_summary_1",
     "workload_tab_counts_0",
     "workload_tab_counts_1",
+    "workload_service_tab_counts_0",
+    "workload_service_tab_counts_1",
 )
+
+# service: host / namespace / pod / container / process tab counts of the service on its own
+EXPECTED_SERVICE_TAB_COUNTS = {
+    "svc-a": (3, 2, 6, 10, 9),
+    "svc-b": (2, 0, 0, 3, 3),
+}
 
 
 @pytest.fixture
@@ -104,6 +118,9 @@ def snapshot_db(postgres_connection):
         cur.execute(f"INSERT INTO {schema}.workload_snapshot_meta (id, active_generation) VALUES (1, 0)")
         cur.execute(f"CREATE VIEW {schema}.workload_scope_summary AS SELECT * FROM {schema}.workload_scope_summary_0")
         cur.execute(f"CREATE VIEW {schema}.workload_tab_counts AS SELECT * FROM {schema}.workload_tab_counts_0")
+        cur.execute(
+            f"CREATE VIEW {schema}.workload_service_tab_counts AS SELECT * FROM {schema}.workload_service_tab_counts_0"
+        )
         cur.execute(f"SET search_path = {schema}, public")
     try:
         yield postgres_connection
@@ -162,11 +179,38 @@ def _rows(conn, sql: str):
         return cur.fetchall()
 
 
+class _ConnDB:
+    """PostgresDB.execute's call shape over the test connection (autocommit, test schema first)."""
+
+    def __init__(self, conn):
+        self.conn = conn
+
+    def execute(self, query, args=None, has_value=True, one_value=True, return_dict=False, fetch_all=False, **_):
+        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor if return_dict else None) as cur:
+            cur.execute(query, args)
+            if fetch_all:
+                rows = cur.fetchall()
+                return [dict(row) for row in rows] if return_dict else rows
+            row = cur.fetchone()
+            if return_dict:
+                return dict(row) if row is not None else None
+            return row[0] if one_value and row else row
+
+
+@pytest.fixture
+def manager(snapshot_db, monkeypatch):
+    monkeypatch.syspath_prepend(str(_GPROFILER_DEV))
+    db_manager = pytest.importorskip("gprofiler_dev.postgres.db_manager", reason="needs the backend's dependencies")
+    monkeypatch.setattr(db_manager, "get_postgres_db", lambda: _ConnDB(snapshot_db))
+    return db_manager.DBManager()
+
+
 def test_builds_service_namespace_and_pod_rows_from_fresh_hosts(snapshot_db):
     host_fields = _add_inventory(snapshot_db)
     with snapshot_db.cursor() as cur:  # leftovers of an earlier build in the generation about to be written
         cur.execute("INSERT INTO workload_scope_summary_1 (scope, sort_seq, row_id) VALUES ('service', 1, 'old')")
         cur.execute("INSERT INTO workload_tab_counts_1 (scope, count) VALUES ('service', 99)")
+        cur.execute("INSERT INTO workload_service_tab_counts_1 VALUES ('svc-old', 1, 1, 1, 1, 1)")
 
     _refresh(snapshot_db)
 
@@ -192,6 +236,10 @@ def test_builds_service_namespace_and_pod_rows_from_fresh_hosts(snapshot_db):
         "container": 13,  # distinct (host, namespace, pod, container name)
         "process": 12,  # distinct (host, pid)
     }
+    service_tab_counts = _rows(
+        snapshot_db, "SELECT service_name, host, namespace, pod, container, process FROM workload_service_tab_counts"
+    )
+    assert {service: tuple(counts) for service, *counts in service_tab_counts} == EXPECTED_SERVICE_TAB_COUNTS
     # The other host columns are the picked host's; per-process columns stay empty at these scopes.
     for l_hostname, *fields in _rows(
         snapshot_db,
@@ -200,3 +248,71 @@ def test_builds_service_namespace_and_pod_rows_from_fresh_hosts(snapshot_db):
         "l_profiling_status FROM workload_scope_summary",
     ):
         assert tuple(fields) == (*host_fields[l_hostname], None, None, None, None, None, None)
+
+
+# (service_names, exact_match): one service exactly, one by a case-insensitive part of its
+# name, both by a common part, and none
+SERVICE_FILTERS = [(["svc-a"], True), (["SVC-B"], False), (["svc"], False), (["svc-c"], False)]
+SCOPES = ("service", "namespace", "host", "pod", "container", "process")
+# Row fields compared at the scopes served from workload_scope_summary. The others name a
+# representative container / process, which the store picks from one source row and leaves
+# empty at the process grain, as on the unfiltered page.
+SUMMARY_ROW_FIELDS = (
+    "id",
+    "scope",
+    "service_name",
+    "active_hosts",
+    "host_count",
+    "namespace_count",
+    "pod_count",
+    "container_count",
+    "process_count",
+    "profiling_status",
+)
+
+
+def _status(manager, scope, service_names, exact_match):
+    return manager.get_workload_inventory_status(scope, service_names=service_names, exact_match=exact_match)
+
+
+def _comparable(response):
+    if response["scope"] not in ("service", "namespace", "pod"):
+        return response
+    rows = [{field: row[field] for field in SUMMARY_ROW_FIELDS} for row in response["rows"]]
+    return {**response, "rows": rows}
+
+
+def test_service_filtered_status_is_served_from_the_store_and_matches_the_live_path(snapshot_db, manager):
+    _add_inventory(snapshot_db)
+    # The store is empty until the first build, so these are served by the live path.
+    live = {
+        (scope, tuple(names), exact): _status(manager, scope, names, exact)
+        for scope in SCOPES
+        for names, exact in SERVICE_FILTERS
+    }
+    assert live[("host", ("svc",), False)]["tab_counts"] == {
+        "service": 2,
+        "namespace": 2,
+        "host": 5,
+        "pod": 6,
+        "container": 13,
+        "process": 12,
+    }
+    _refresh(snapshot_db)
+
+    for (scope, names, exact), expected in live.items():
+        assert _comparable(_status(manager, scope, list(names), exact)) == _comparable(expected), (scope, names, exact)
+
+    # Served from the store: a host that starts beating after the build is in the (live)
+    # Hosts rows but not yet in the counts, until the store is missing again.
+    with snapshot_db.cursor() as cur:
+        cur.execute(
+            "INSERT INTO HostHeartbeats (hostname, ip_address, service_name, heartbeat_timestamp) "
+            "VALUES ('a4', '10.0.0.9', 'svc-a', now())"
+        )
+    response = _status(manager, "host", ["svc-a"], True)
+    assert (response["tab_counts"]["host"], response["active_hosts"], response["total_count"]) == (3, 3, 4)
+    with snapshot_db.cursor() as cur:
+        cur.execute("DROP VIEW workload_service_tab_counts")
+    response = _status(manager, "host", ["svc-a"], True)
+    assert (response["tab_counts"]["host"], response["active_hosts"], response["total_count"]) == (4, 4, 4)

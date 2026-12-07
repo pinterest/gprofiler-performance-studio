@@ -216,6 +216,8 @@ class ProfilingResponse(BaseModel):
     request_id: Optional[str] = None
     command_ids: Optional[List[str]] = None
     estimated_completion_time: Optional[datetime] = None
+    resolved_host_count: Optional[int] = None
+    requires_confirmation: bool = False
 
 
 class BulkProfilingRequest(BaseModel):
@@ -260,6 +262,8 @@ class BulkProfilingResponse(BaseModel):
     successful_count: int
     failed_count: int
     results: List[BulkProfilingRequestResult]
+    total_resolved_hosts: int = 0
+    requires_confirmation: bool = False
 
 
 class HeartbeatRequest(BaseModel):

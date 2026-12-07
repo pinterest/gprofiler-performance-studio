@@ -24,6 +24,8 @@ import { ICONS_NAMES } from '../common/icon/iconsData';
 import MuiTable from '../common/dataDisplay/table/MuiTable';
 import ProfilingHeader from './header/ProfilingHeader';
 import ProfilingTopPanel from './header/ProfilingTopPanel';
+import { createAutoRefresh } from './profilingAutoRefresh.mjs';
+import { errorMessageFromResponse, hostCountLabel, INITIAL_DRY_RUN, summarizeDryRun } from './profilingDryRun.mjs';
 import { buildNsysSessionQuery, buildProfilingRequests } from './profilingRequestBuilder.mjs';
 
 const DEFAULT_PROFILING_FREQUENCY = 11;
@@ -54,7 +56,6 @@ const EMPTY_FILTERS = {
 };
 
 const DEFAULT_PAGE_SIZE = 50;
-const AUTO_REFRESH_INTERVAL_MS = 30000;
 
 // DataGrid column field (camelCase) -> backend sort_by key (snake_case). Only
 // mapped fields are sent; anything else is ignored (backend also whitelists).
@@ -352,10 +353,13 @@ const ProfilingStatusPage = () => {
     const sortRef = useRef([]);
     // Monotonic request id so a slow response for a stale page/scope is dropped.
     const requestSeq = useRef(0);
-    // Timer for the periodic background refresh. It is always cleared and
-    // rescheduled by fetchProfilingStatus itself, so it can never fire concurrently
-    // with (or duplicate) a manual fetch.
-    const autoRefreshTimeoutRef = useRef(null);
+    // The periodic background refresh. It is always cancelled and rescheduled by
+    // fetchProfilingStatus itself, so it can never fire concurrently with (or
+    // duplicate) a manual fetch.
+    const autoRefreshRef = useRef(null);
+    if (autoRefreshRef.current === null) {
+        autoRefreshRef.current = createAutoRefresh({ isHidden: () => document.hidden });
+    }
     // The query string of the last history.replace we triggered ourselves, so the
     // location-sync effect below can tell that apart from a real external navigation
     // (deep link, browser back/forward) and avoid double-fetching for our own updates.
@@ -397,12 +401,9 @@ const ProfilingStatusPage = () => {
         selectedRows: [],
         serviceGroups: {},
     });
-    const [dryRunValidation, setDryRunValidation] = useState({
-        isValidating: false,
-        isValid: false,
-        errors: [],
-    });
-    const [snackbar, setSnackbar] = useState({ open: false, message: '' });
+    const [dryRunValidation, setDryRunValidation] = useState(INITIAL_DRY_RUN);
+    const [largeStartConfirmOpen, setLargeStartConfirmOpen] = useState(false);
+    const [snackbar, setSnackbar] = useState({ open: false, message: '', severity: 'success' });
 
     const columns = useMemo(() => getScopeColumns(activeScope), [activeScope]);
 
@@ -444,9 +445,9 @@ const ProfilingStatusPage = () => {
         };
         try {
             localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
-            setSnackbar({ open: true, message: 'Configuration saved' });
+            setSnackbar({ open: true, message: 'Configuration saved', severity: 'success' });
         } catch (error) {
-            setSnackbar({ open: true, message: 'Failed to save configuration' });
+            setSnackbar({ open: true, message: 'Failed to save configuration', severity: 'error' });
         }
     }, [duration, enableNsys, enableNsysTimeline, enableNsysTimelineStacks, enableNsysUploadRep, enablePerfSpect, maxProcesses, nsysSession, profilerConfigs, profilingFrequency, profilingMode]);
 
@@ -478,9 +479,7 @@ const ProfilingStatusPage = () => {
 
         // Cancel any pending background refresh so it can never fire concurrently with
         // this fetch (manual or auto); the next refresh is (re)scheduled once this settles.
-        if (autoRefreshTimeoutRef.current) {
-            clearTimeout(autoRefreshTimeoutRef.current);
-        }
+        autoRefreshRef.current.cancel();
 
         const seq = ++requestSeq.current;
         fetch(`${DATA_URLS.GET_PROFILING_WORKLOAD_STATUS}?${params.toString()}`)
@@ -501,9 +500,7 @@ const ProfilingStatusPage = () => {
                 // Only the request that is still current gets to schedule the next
                 // background refresh, using the filters/scope it just displayed.
                 if (seq === requestSeq.current) {
-                    autoRefreshTimeoutRef.current = setTimeout(() => {
-                        fetchProfilingStatus(filterParams, scope);
-                    }, AUTO_REFRESH_INTERVAL_MS);
+                    autoRefreshRef.current.schedule(() => fetchProfilingStatus(filterParams, scope));
                 }
             });
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -584,11 +581,14 @@ const ProfilingStatusPage = () => {
 
     useEffect(() => {
         // fetchProfilingStatus reschedules itself after every call (see above); this
-        // only needs to cancel a pending timer if the page unmounts mid-cycle.
+        // runs a refresh held back while the tab was hidden, and cancels a pending one
+        // if the page unmounts mid-cycle.
+        const autoRefresh = autoRefreshRef.current;
+        const onVisibilityChange = () => autoRefresh.resume();
+        document.addEventListener('visibilitychange', onVisibilityChange);
         return () => {
-            if (autoRefreshTimeoutRef.current) {
-                clearTimeout(autoRefreshTimeoutRef.current);
-            }
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            autoRefresh.cancel();
         };
     }, []);
 
@@ -677,7 +677,7 @@ const ProfilingStatusPage = () => {
 
     const executeDryRun = useCallback((action, selectedRows) => {
         const { requests } = buildRequests(action, selectedRows);
-        setDryRunValidation({ isValidating: true, isValid: false, errors: [] });
+        setDryRunValidation({ ...INITIAL_DRY_RUN, isValidating: true });
 
         fetch(DATA_URLS.POST_PROFILING_REQUEST_BULK, {
             method: 'POST',
@@ -687,30 +687,14 @@ const ProfilingStatusPage = () => {
             .then((res) => {
                 if (!res.ok) {
                     return res.json().then((errData) => {
-                        if (errData.detail && Array.isArray(errData.detail)) {
-                            throw new Error(errData.detail.map((err) => err.msg || JSON.stringify(err)).join('; '));
-                        }
-                        throw new Error(errData.detail || `Validation failed with status ${res.status}`);
+                        throw new Error(errorMessageFromResponse(errData, res.status));
                     });
                 }
                 return res.json();
             })
-            .then((bulkResponse) => {
-                const errors = (bulkResponse.results || [])
-                    .filter((result) => !result.success)
-                    .map((result) => `${result.service_name}: ${result.error}`);
-                setDryRunValidation({
-                    isValidating: false,
-                    isValid: (bulkResponse.failed_count || 0) === 0,
-                    errors,
-                });
-            })
+            .then((bulkResponse) => setDryRunValidation(summarizeDryRun(bulkResponse)))
             .catch((error) => {
-                setDryRunValidation({
-                    isValidating: false,
-                    isValid: false,
-                    errors: [error.message],
-                });
+                setDryRunValidation({ ...INITIAL_DRY_RUN, errors: [error.message] });
             });
     }, [buildRequests]);
 
@@ -731,26 +715,53 @@ const ProfilingStatusPage = () => {
         const { requests } = buildRequests(action, selectedRows);
 
         setConfirmationDialog({ open: false, action: null, selectedRows: [], serviceGroups: {} });
-        setDryRunValidation({ isValidating: false, isValid: false, errors: [] });
+        setDryRunValidation(INITIAL_DRY_RUN);
+        setLargeStartConfirmOpen(false);
 
         fetch(DATA_URLS.POST_PROFILING_REQUEST_BULK, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ requests, dry_run: false }),
-        }).then(() => {
-            fetchProfilingStatus(appliedFilters, activeScope);
-            setSelectionModel([]);
-            setEnablePerfSpect(false);
-            setEnableNsys(false);
-            setEnableNsysTimeline(false);
-            setEnableNsysTimelineStacks(false);
-            setEnableNsysUploadRep(false);
-        });
+        })
+            .then((res) => {
+                if (!res.ok) {
+                    return res.json().then((errData) => {
+                        throw new Error(errorMessageFromResponse(errData, res.status));
+                    });
+                }
+                return res.json().then((bulkResponse) => {
+                    const { errors } = summarizeDryRun(bulkResponse);
+                    if (errors.length > 0) {
+                        throw new Error(errors.join('\n'));
+                    }
+                });
+            })
+            .catch((error) => {
+                setSnackbar({ open: true, message: `Profiling ${action} failed: ${error.message}`, severity: 'error' });
+            })
+            .finally(() => {
+                fetchProfilingStatus(appliedFilters, activeScope);
+                setSelectionModel([]);
+                setEnablePerfSpect(false);
+                setEnableNsys(false);
+                setEnableNsysTimeline(false);
+                setEnableNsysTimelineStacks(false);
+                setEnableNsysUploadRep(false);
+            });
+    };
+
+    const handleConfirmClick = () => {
+        if (dryRunValidation.requiresConfirmation) {
+            setLargeStartConfirmOpen(true);
+            return;
+        }
+        executeProfilingAction();
     };
 
     const handleDialogClose = () => {
         setConfirmationDialog({ open: false, action: null, selectedRows: [], serviceGroups: {} });
-        setDryRunValidation({ isValidating: false, isValid: false, errors: [] });
+        setDryRunValidation(INITIAL_DRY_RUN);
+        setLargeStartConfirmOpen(false);
     };
 
     return (
@@ -889,6 +900,12 @@ const ProfilingStatusPage = () => {
                             <Typography variant="body2" color="success.dark">
                                 ✓ Validation successful
                             </Typography>
+                            {dryRunValidation.hostCount !== null && (
+                                <Typography variant="body2" color="success.dark" sx={{ mt: 0.5 }}>
+                                    This request will {confirmationDialog.action} profiling on{' '}
+                                    <strong>{hostCountLabel(dryRunValidation.hostCount)}</strong>.
+                                </Typography>
+                            )}
                         </Box>
                     )}
                     {!dryRunValidation.isValidating && !dryRunValidation.isValid && dryRunValidation.errors.length > 0 && (
@@ -998,7 +1015,7 @@ const ProfilingStatusPage = () => {
                 <DialogActions>
                     <Button onClick={handleDialogClose}>Cancel</Button>
                     <Button
-                        onClick={executeProfilingAction}
+                        onClick={handleConfirmClick}
                         color={confirmationDialog.action === 'start' ? 'success' : 'error'}
                         variant="contained"
                         disabled={dryRunValidation.isValidating || !dryRunValidation.isValid}
@@ -1008,17 +1025,39 @@ const ProfilingStatusPage = () => {
                 </DialogActions>
             </Dialog>
 
+            <Dialog open={largeStartConfirmOpen} onClose={() => setLargeStartConfirmOpen(false)} maxWidth="sm">
+                <DialogTitle>
+                    <Typography variant="h6">Profile {hostCountLabel(dryRunValidation.hostCount || 0)}?</Typography>
+                </DialogTitle>
+                <DialogContent>
+                    <Typography variant="body1" sx={{ mb: 2 }}>
+                        This will start profiling on <strong>{hostCountLabel(dryRunValidation.hostCount || 0)}</strong>{' '}
+                        across {Object.keys(confirmationDialog.serviceGroups).join(', ')}.
+                    </Typography>
+                    <Typography variant="body2" color="text.secondary">
+                        Every profiled host sends profiles to the backend, so large starts add load for all users.
+                        Narrow the selection if you do not need all of these hosts.
+                    </Typography>
+                </DialogContent>
+                <DialogActions>
+                    <Button onClick={() => setLargeStartConfirmOpen(false)}>Back</Button>
+                    <Button onClick={executeProfilingAction} color="warning" variant="contained">
+                        Profile {hostCountLabel(dryRunValidation.hostCount || 0)}
+                    </Button>
+                </DialogActions>
+            </Dialog>
+
             <Snackbar
                 open={snackbar.open}
-                autoHideDuration={3000}
-                onClose={() => setSnackbar({ open: false, message: '' })}
+                autoHideDuration={snackbar.severity === 'error' ? 10000 : 3000}
+                onClose={() => setSnackbar({ ...snackbar, open: false })}
                 anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
             >
                 <Alert
-                    onClose={() => setSnackbar({ open: false, message: '' })}
-                    severity="success"
+                    onClose={() => setSnackbar({ ...snackbar, open: false })}
+                    severity={snackbar.severity || 'success'}
                     variant="filled"
-                    sx={{ width: '100%' }}
+                    sx={{ width: '100%', whiteSpace: 'pre-line' }}
                 >
                     {snackbar.message}
                 </Alert>
