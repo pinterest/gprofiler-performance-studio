@@ -3271,6 +3271,10 @@ class DBManager(metaclass=Singleton):
             f"WHERE {recency} AND h.service_name = %(service_name)s"
         )
 
+        # Container and process rows are one per host, so their selectors are narrowed to the row's host. Namespace
+        # and pod rows span hosts and carry only a representative hostname, which must not narrow them.
+        host_keyed = "hostname" in self._WORKLOAD_SCOPE_KEYS.get(target_scope, [])
+
         host_pid_mapping: Dict[str, Set[int]] = defaultdict(set)
         for entity in entities:
             if entity.get("service_name") and entity.get("service_name") != service_name:
@@ -3278,6 +3282,9 @@ class DBManager(metaclass=Singleton):
 
             conditions: List[str] = []
             params = {"service_name": service_name}
+            if host_keyed and entity.get("hostname"):
+                conditions.append("h.hostname = %(e_hostname)s")
+                params["e_hostname"] = entity.get("hostname")
 
             if target_scope == "namespace":
                 conditions.append("hc.namespace IS NOT DISTINCT FROM %(e_namespace)s")
@@ -3304,28 +3311,25 @@ class DBManager(metaclass=Singleton):
                     conditions.append("hc.namespace = %(e_namespace)s")
                     params["e_namespace"] = entity.get("namespace")
             elif target_scope == "process":
-                # (pid match) OR (process_name match + optional container/pod/namespace),
-                # mirroring the original disjunction.
-                or_parts: List[str] = []
+                # A pid names exactly one process (on the entity's host); a process_name with optional
+                # container/pod/namespace selects every matching process.
                 if entity.get("pid") is not None:
-                    or_parts.append("hp.pid = %(e_pid)s")
+                    conditions.append("hp.pid = %(e_pid)s")
                     params["e_pid"] = entity.get("pid")
-                if entity.get("process_name") is not None:
-                    name_conditions = ["hp.process_name = %(e_process)s"]
+                elif entity.get("process_name") is not None:
+                    conditions.append("hp.process_name = %(e_process)s")
                     params["e_process"] = entity.get("process_name")
                     if entity.get("container_name") is not None:
-                        name_conditions.append("hc.container_name = %(e_container)s")
+                        conditions.append("hc.container_name = %(e_container)s")
                         params["e_container"] = entity.get("container_name")
                     if entity.get("pod_name") is not None:
-                        name_conditions.append("hc.pod_name = %(e_pod)s")
+                        conditions.append("hc.pod_name = %(e_pod)s")
                         params["e_pod"] = entity.get("pod_name")
                     if entity.get("namespace") is not None:
-                        name_conditions.append("hc.namespace = %(e_namespace)s")
+                        conditions.append("hc.namespace = %(e_namespace)s")
                         params["e_namespace"] = entity.get("namespace")
-                    or_parts.append("(" + " AND ".join(name_conditions) + ")")
-                if not or_parts:
+                else:
                     continue
-                conditions.append("(" + " OR ".join(or_parts) + ")")
             else:
                 continue
 
