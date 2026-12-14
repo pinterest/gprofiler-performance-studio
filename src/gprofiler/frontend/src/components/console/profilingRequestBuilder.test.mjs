@@ -249,6 +249,56 @@ describe('buildProfilingRequests — nsys timeline flags', () => {
         assert.equal(onRequests[0].additional_args.nsys_upload_rep, true);
     });
 
+    it('stamps the DCGM snapshot only on a timeline start of that host', () => {
+        const gpuSnapshot = {
+            hostname: 'host-a',
+            cluster: 'gpu-1',
+            pod: 'decode-0',
+            gpu_util: 99.6,
+            sm_active: 0.2,
+            dram_active: 0.1,
+            bucket: 'nsys',
+        };
+        const { requests } = buildProfilingRequests('start', [makeRow()], {
+            ...baseConfig,
+            enableNsys: true,
+            enableNsysTimeline: true,
+            nsysSession: 'cuda-burn-2',
+            gpuSnapshot,
+        });
+        assert.deepEqual(requests[0].additional_args.gpu_dcgm, {
+            cluster: 'gpu-1',
+            pod: 'decode-0',
+            gpu_util: 99.6,
+            sm_active: 0.2,
+            dram_active: 0.1,
+            bucket: 'nsys',
+        });
+
+        const flamegraph = buildProfilingRequests('start', [makeRow()], {
+            ...baseConfig,
+            enableNsys: true,
+            enableNsysTimeline: false,
+            gpuSnapshot,
+        });
+        assert.equal(flamegraph.requests[0].additional_args.gpu_dcgm, undefined);
+
+        const otherHost = buildProfilingRequests('start', [makeRow({ host: 'host-b' })], {
+            ...baseConfig,
+            enableNsys: true,
+            enableNsysTimeline: true,
+            gpuSnapshot,
+        });
+        assert.equal(otherHost.requests[0].additional_args.gpu_dcgm, undefined);
+
+        const stopped = buildProfilingRequests('stop', [makeRow()], {
+            ...baseConfig,
+            enableNsys: true,
+            gpuSnapshot,
+        });
+        assert.equal(stopped.requests[0].additional_args.gpu_dcgm, undefined);
+    });
+
     it('passes the selected nsys session and does not launch a workload', () => {
         const { requests } = buildProfilingRequests('start', [makeRow()], {
             ...baseConfig,

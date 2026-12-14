@@ -15,7 +15,7 @@
  */
 
 import { useContext, useEffect, useState } from 'react';
-import { Box, Typography, Select, MenuItem, FormControl, InputLabel, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, Button, Chip, IconButton, Collapse, Tooltip } from '@mui/material';
+import { Alert, Box, Typography, Select, MenuItem, FormControl, InputLabel, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Paper, Button, Chip, IconButton, Collapse, Tooltip } from '@mui/material';
 import { SelectorsContext } from '@/states';
 import { FilterTagsContext } from '@/states/filters/FiltersTagsContext';
 import useFetchWithRequest from '@/api/useFetchWithRequest';
@@ -45,6 +45,7 @@ const AdhocProfilingView = () => {
     const [selectedFile, setSelectedFile] = useState(null);
     const [selectedFileContent, setSelectedFileContent] = useState(null);
     const [isTableExpanded, setIsTableExpanded] = useState(true);
+    const [gpuContext, setGpuContext] = useState(null);
 
     const timeParams = getStartEndDateTimeFromSelection(timeSelection);
 
@@ -82,6 +83,30 @@ const AdhocProfilingView = () => {
             fetchFileContent();
         }
     }, [selectedFile, fetchFileContent]);
+
+    useEffect(() => {
+        if (!selectedFile || !selectedService || !isNsysGpuFile(selectedFile) || !selectedFile.hostname) {
+            setGpuContext(null);
+            return undefined;
+        }
+        let cancelled = false;
+        const params = queryString.stringify({
+            service_name: selectedService,
+            hostname: selectedFile.hostname,
+            timestamp: selectedFile.timestamp,
+        });
+        fetch(`${DATA_URLS.GET_GPU_PROFILE_CONTEXT}?${params}`)
+            .then((res) => (res.ok ? res.json() : null))
+            .then((body) => {
+                if (!cancelled) setGpuContext(body);
+            })
+            .catch(() => {
+                if (!cancelled) setGpuContext(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [selectedFile, selectedService]);
 
     useEffect(() => {
         if (fileContent) {
@@ -240,6 +265,41 @@ const AdhocProfilingView = () => {
                             </Table>
                         </TableContainer>
                     </Collapse>
+
+                    {gpuContext?.snapshot && (
+                        <Alert severity={gpuContext.snapshot.bucket === 'ncu' ? 'warning' : 'info'}>
+                            <Typography variant="body2">{gpuContext.snapshot.hint}</Typography>
+                            <Typography variant="caption" display="block" sx={{ mt: 0.5 }}>
+                                At start: gpu util {gpuContext.snapshot.gpu_util ?? '—'},
+                                SM active {gpuContext.snapshot.sm_active ?? '—'},
+                                DRAM {gpuContext.snapshot.dram_active ?? '—'}
+                                {' '}({gpuContext.snapshot.cluster}/{gpuContext.snapshot.pod})
+                            </Typography>
+                            {gpuContext.reading && (
+                                <Typography variant="body2" sx={{ mt: 0.5 }}>{gpuContext.reading}</Typography>
+                            )}
+                            {Array.isArray(gpuContext.series) && gpuContext.series.length > 0 && (
+                                <Table size="small" sx={{ mt: 1, maxWidth: 420 }}>
+                                    <TableHead>
+                                        <TableRow>
+                                            <TableCell>hour</TableCell>
+                                            <TableCell align="right">gpu util</TableCell>
+                                            <TableCell align="right">sm active</TableCell>
+                                        </TableRow>
+                                    </TableHead>
+                                    <TableBody>
+                                        {gpuContext.series.slice(-12).map((point) => (
+                                            <TableRow key={point.t}>
+                                                <TableCell>{formatDate(new Date(point.t * 1000), TIME_FORMATS.DATETIME_WITH_SECONDS)}</TableCell>
+                                                <TableCell align="right">{point.gpu_util == null ? '—' : Number(point.gpu_util).toFixed(0)}</TableCell>
+                                                <TableCell align="right">{point.sm_active == null ? '—' : Number(point.sm_active).toFixed(2)}</TableCell>
+                                            </TableRow>
+                                        ))}
+                                    </TableBody>
+                                </Table>
+                            )}
+                        </Alert>
+                    )}
 
                     {contentLoading && <Typography>Loading flamegraph content...</Typography>}
                     {contentError && <Typography color="error">Error loading flamegraph content: {contentError.message}</Typography>}

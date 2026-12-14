@@ -50,7 +50,22 @@ from backend.models.metrics_models import (
 )
 from backend.routers.nsys_routes import nsys_rep_s3_dir, nsys_rep_s3_key
 from backend.utils.dynamic_profiling_utils import validate_pmu_events, validate_async_profiler_config
+from backend.utils.gpu_worklist import (
+    GPU_UTIL_METRIC,
+    SM_ACTIVE_METRIC,
+    align_followup,
+    assemble_worklist,
+    classify_pods,
+    current_pod_host,
+    drop_stale_pods,
+    followup_start,
+    pick_snapshot,
+    pod_metric_means,
+    read_followup,
+    recent_pod_keys,
+)
 from backend.utils.nsys_sessions import aggregate_nsys_sessions
+from backend.utils.statsboard import StatsboardError, fetch_pod_metric, fetch_worklist_metrics
 from backend.utils.filters_utils import get_rql_first_eq_key, get_rql_only_for_one_key, get_rql_all_eq_values
 from backend.utils.notifications import SlackNotifier
 from backend.utils.request_utils import flamegraph_base_request_params, get_metrics_response, get_query_response
@@ -896,6 +911,100 @@ def get_nsys_sessions(
         ip_contains=ip_contains,
     )
     return {"sessions": aggregate_nsys_sessions(rows)}
+
+
+def _series_points(payload: dict, metric: str) -> list:
+    points = []
+    for series in payload.get("data") or []:
+        target = str(series.get("target") or "")
+        if metric not in target and series.get("metric") != metric:
+            continue
+        for point in series.get("datapoints") or []:
+            points.append(point)
+    return points
+
+
+@router.get("/gpu_worklist")
+def get_gpu_worklist(
+    refresh: bool = Query(False, description="Bypass the short Statsboard cache"),
+):
+    """Pods worth an nsys attach, plus the memory-bound pods nsys will not explain.
+
+    Statsboard DCGM, mean of the hourly averages over the last 6h, grouped by
+    cluster and pod. Pods with no gpu_util in the last 15 minutes are dropped.
+    Replicas of one workload collapse to the widest util − SM gap. The nsys
+    list is gpu_util >= 80, 0.02 <= sm_active < 0.4, dram_active < 0.3.
+    dram_active >= 0.3 inside that same gate is the ncu label.
+
+    The hostname on a row is the current inventory host, not the DCGM host tag.
+    Start Profiling resolves it again when the row is picked.
+    """
+    try:
+        bundle = fetch_worklist_metrics(refresh=refresh)
+    except StatsboardError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    means, stale = drop_stale_pods(pod_metric_means(bundle["series"]), recent_pod_keys(bundle["recent"]))
+    classified = classify_pods(means)
+    pod_names = [row["pod"] for row in list(classified["nsys"]) + list(classified["ncu"])]
+    inventory: dict = {}
+    if pod_names:
+        for row in DBManager().lookup_gpu_worklist_pods(pod_names):
+            inventory[row.get("pod_name")] = row
+    body = assemble_worklist(classified, inventory)
+    body["counts"]["stale"] = stale
+    return body
+
+
+@router.get("/gpu_pod_host")
+def get_gpu_pod_host(
+    pod: str = Query(..., description="Pod chosen from the GPU worklist"),
+):
+    """Where this pod is right now.
+
+    The 6h DCGM series is not a host. Pods move, and a host tag on those hours
+    can name the machine they left. This is the newest heartbeat that still
+    lists the pod. ``hostname`` is null when that heartbeat is older than the
+    fresh interval.
+    """
+    rows = DBManager().lookup_gpu_worklist_pods([pod])
+    return current_pod_host(pod, rows[0] if rows else None)
+
+
+@router.get("/gpu_profile_context")
+def get_gpu_profile_context(
+    service_name: str = Query(..., description="Service that owns the adhoc profile"),
+    hostname: str = Query(..., description="Host the profile was captured on"),
+    timestamp: Optional[str] = Query(None, description="Flamegraph time, ISO-8601"),
+):
+    """Snapshot written when Start Profiling ran, plus sm_active and gpu_util since then.
+
+    The snapshot is the DCGM means stored on the profiling request. The series
+    is a fresh Statsboard read. A gpu_util that has fallen under 80 is reported
+    as the pod going idle, not as a fix.
+    """
+    rows = DBManager().find_gpu_dcgm_requests(service_name, hostname)
+    snapshot = pick_snapshot(rows, timestamp)
+    if snapshot is None:
+        return {"snapshot": None, "series": [], "reading": None}
+
+    start = followup_start(timestamp or snapshot.get("captured_at"))
+    series: list = []
+    reading = "No DCGM hours since this profile."
+    if start is not None:
+        start_arg = str(int(start.timestamp()))
+        try:
+            gpu_payload = fetch_pod_metric(GPU_UTIL_METRIC, snapshot["cluster"], snapshot["pod"], start_arg)
+            sm_payload = fetch_pod_metric(SM_ACTIVE_METRIC, snapshot["cluster"], snapshot["pod"], start_arg)
+        except StatsboardError as exc:
+            reading = f"Could not read the follow-up from Statsboard: {exc}"
+        else:
+            series = align_followup(
+                _series_points(gpu_payload, GPU_UTIL_METRIC),
+                _series_points(sm_payload, SM_ACTIVE_METRIC),
+            )
+            reading = read_followup(series)
+    return {"snapshot": snapshot, "series": series, "reading": reading}
 
 
 @router.post("/heartbeat", response_model=HeartbeatResponse)

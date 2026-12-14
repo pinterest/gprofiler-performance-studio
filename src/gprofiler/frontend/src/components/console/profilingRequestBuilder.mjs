@@ -142,6 +142,10 @@ export const buildNsysSessionQuery = (scope, selectedRows = [], appliedFilters =
  *   .nsys-rep capture for download (openable in NVIDIA Nsight Systems; can be large).
  * @param {object} config.profilerConfigs
  * @param {number} config.maxProcesses
+ * @param {object} [config.gpuSnapshot] - DCGM means for the worklist pod whose host
+ *   is being started. Stored on the request so the adhoc view can show what the
+ *   pod looked like, and the follow-up can name the cluster and pod. Omitted
+ *   unless this start enables the nsys timeline and a selected row is that host.
  * @returns {{grouped: Record<string, Array<object>>, requests: Array<object>}}
  */
 export const buildProfilingRequests = (action, selectedRows, config) => {
@@ -158,6 +162,7 @@ export const buildProfilingRequests = (action, selectedRows, config) => {
         nsysSession = '',
         profilerConfigs,
         maxProcesses,
+        gpuSnapshot = null,
     } = config;
 
     const grouped = groupRowsByService(selectedRows);
@@ -173,6 +178,15 @@ export const buildProfilingRequests = (action, selectedRows, config) => {
                       return hostMap;
                   }, {})
                 : undefined;
+
+        const snapshotHost = gpuSnapshot && (gpuSnapshot.hostname || gpuSnapshot.host);
+        const includeSnapshot = action === 'start'
+            && enableNsys
+            && enableNsysTimeline
+            && snapshotHost
+            && gpuSnapshot.cluster
+            && gpuSnapshot.pod
+            && serviceRows.some((row) => row.host === snapshotHost);
 
         return {
             service_name: serviceName,
@@ -195,6 +209,16 @@ export const buildProfilingRequests = (action, selectedRows, config) => {
                 nsys_upload_rep: enableNsys && enableNsysUploadRep,
                 nsys_capture_mode: 'launch',
                 ...(enableNsys && nsysSession ? { nsys_session: nsysSession } : {}),
+                ...(includeSnapshot ? {
+                    gpu_dcgm: {
+                        cluster: gpuSnapshot.cluster,
+                        pod: gpuSnapshot.pod,
+                        gpu_util: gpuSnapshot.gpu_util ?? gpuSnapshot.gpuUtil,
+                        sm_active: gpuSnapshot.sm_active ?? gpuSnapshot.smActive,
+                        dram_active: gpuSnapshot.dram_active ?? gpuSnapshot.dramActive,
+                        bucket: gpuSnapshot.bucket,
+                    },
+                } : {}),
                 profiler_configs: profilerConfigs,
                 max_processes: maxProcesses,
             },

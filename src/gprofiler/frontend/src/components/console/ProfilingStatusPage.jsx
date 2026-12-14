@@ -25,6 +25,11 @@ import MuiTable from '../common/dataDisplay/table/MuiTable';
 import ProfilingHeader from './header/ProfilingHeader';
 import ProfilingTopPanel from './header/ProfilingTopPanel';
 import { createAutoRefresh } from './profilingAutoRefresh.mjs';
+import {
+    hostSelectionAfterSuggestion,
+    podHostFromLookup,
+    suggestionOwnsHostnameFilter,
+} from './gpuSuggestionSelection.mjs';
 import { errorMessageFromResponse, hostCountLabel, INITIAL_DRY_RUN, summarizeDryRun } from './profilingDryRun.mjs';
 import { buildNsysSessionQuery, buildProfilingRequests } from './profilingRequestBuilder.mjs';
 
@@ -373,6 +378,20 @@ const ProfilingStatusPage = () => {
     const [enableNsysUploadRep, setEnableNsysUploadRep] = useState(false);
     const [nsysSessions, setNsysSessions] = useState([]);
     const [nsysSession, setNsysSession] = useState('');
+    const [gpuWorklist, setGpuWorklist] = useState(null);
+    const [gpuWorklistLoading, setGpuWorklistLoading] = useState(false);
+    const [gpuWorklistError, setGpuWorklistError] = useState('');
+    const [selectedGpuPod, setSelectedGpuPod] = useState(null);
+    // Host a worklist click asked us to check once that host's rows arrive.
+    const pendingHostRef = useRef(null);
+    // A newer pod pick cancels an in-flight host lookup.
+    const hostLookupSeq = useRef(0);
+    // Row ids that check applied. A later checkbox change is the user picking a
+    // host, which drops the suggestion. The arrival of these ids is not that change.
+    const suggestionSelectionRef = useRef(null);
+    // Selection to keep when that later check clears the suggestion's hostname filter
+    // and the table reloads without it.
+    const heldSelectionRef = useRef(null);
     const [profilingFrequency, setProfilingFrequency] = useState(DEFAULT_PROFILING_FREQUENCY);
     const [maxProcesses, setMaxProcesses] = useState(DEFAULT_MAX_PROCESSES);
     const [profilingMode, setProfilingMode] = useState('continuous');
@@ -488,6 +507,23 @@ const ProfilingStatusPage = () => {
                 if (seq !== requestSeq.current) return; // a newer request superseded this one
                 const normalizedRows = (data.rows || []).map((row) => formatRowForScope(row, scope));
                 setRows(normalizedRows);
+                if (heldSelectionRef.current) {
+                    const held = heldSelectionRef.current.map((id) => String(id));
+                    heldSelectionRef.current = null;
+                    const present = normalizedRows
+                        .filter((row) => held.includes(String(row.id)))
+                        .map((row) => row.id);
+                    setSelectionModel(present);
+                } else if (pendingHostRef.current && scope === 'host') {
+                    const wanted = pendingHostRef.current;
+                    pendingHostRef.current = null;
+                    const match = normalizedRows.filter((row) => row.host === wanted);
+                    if (match.length) {
+                        const ids = match.map((row) => row.id);
+                        suggestionSelectionRef.current = ids;
+                        setSelectionModel(ids);
+                    }
+                }
                 setScopeCounts(data.tabCounts || data.tab_counts || {});
                 setInventoryPendingHosts(data.inventoryPendingHosts ?? data.inventory_pending_hosts ?? 0);
                 setTotalCount(data.totalCount || data.total_count || normalizedRows.length);
@@ -625,6 +661,124 @@ const ProfilingStatusPage = () => {
         setNsysSession(preferred.name);
     }, [enableNsys, nsysSession, nsysSessions]);
 
+    const loadGpuWorklist = useCallback((refresh = false) => {
+        setGpuWorklistLoading(true);
+        setGpuWorklistError('');
+        const url = refresh ? `${DATA_URLS.GET_GPU_WORKLIST}?refresh=true` : DATA_URLS.GET_GPU_WORKLIST;
+        fetch(url)
+            .then((res) => res.json().then((body) => ({ ok: res.ok, body })))
+            .then(({ ok, body }) => {
+                if (!ok) {
+                    const detail = body?.detail;
+                    throw new Error(typeof detail === 'string' ? detail : 'Statsboard query failed');
+                }
+                setGpuWorklist(body);
+            })
+            .catch((error) => {
+                setGpuWorklistError(error.message || 'Statsboard query failed');
+            })
+            .finally(() => setGpuWorklistLoading(false));
+    }, []);
+
+    useEffect(() => {
+        loadGpuWorklist(false);
+    }, [loadGpuWorklist]);
+
+    const handleNsysTimelineChange = useCallback((checked) => {
+        setEnableNsysTimeline(checked);
+        if (checked) return;
+        suggestionSelectionRef.current = null;
+        setSelectedGpuPod(null);
+    }, []);
+
+    const applyResolvedHost = useCallback((hostname) => {
+        setEnableNsys(true);
+        setProfilingMode('adhoc');
+        pendingHostRef.current = hostname;
+        const nextFilters = { ...EMPTY_FILTERS, hostname };
+        setFilters(nextFilters);
+        setAppliedFilters(nextFilters);
+        setActiveScope('host');
+        setSelectionModel([]);
+        pageRef.current = 0;
+        setPage(0);
+        sortRef.current = [];
+        setSortModel([]);
+        fetchProfilingStatus(nextFilters, 'host', { page: 0, sortModel: [] });
+        updateURL('host', nextFilters);
+    }, [fetchProfilingStatus, updateURL]);
+
+    const selectWorklistHost = useCallback((row) => {
+        const lookup = ++hostLookupSeq.current;
+        // An empty selection echoed by the grid is this clear, not the user
+        // dismissing the pod we are about to look up.
+        suggestionSelectionRef.current = [];
+        pendingHostRef.current = null;
+        setSelectionModel([]);
+        if (!row || row.bucket === 'ncu') {
+            setSelectedGpuPod(null);
+            return;
+        }
+        // Drop a host filter this suggestion applied, so a slow lookup cannot
+        // leave Start pointed at the previous machine.
+        if (suggestionOwnsHostnameFilter(selectedGpuPod, appliedFilters)) {
+            setFilters(EMPTY_FILTERS);
+            setAppliedFilters(EMPTY_FILTERS);
+            pageRef.current = 0;
+            setPage(0);
+            fetchProfilingStatus(EMPTY_FILTERS, activeScope, { page: 0 });
+            updateURL(activeScope, EMPTY_FILTERS);
+        }
+        setSelectedGpuPod({ ...row, hostname: null, hostStatus: 'pending' });
+        const params = new URLSearchParams({ pod: row.pod || '' });
+        fetch(`${DATA_URLS.GET_GPU_POD_HOST}?${params}`)
+            .then((res) => res.json().then((body) => ({ ok: res.ok, body })))
+            .then(({ ok, body }) => {
+                if (lookup !== hostLookupSeq.current) return;
+                if (!ok) throw new Error('host lookup failed');
+                const resolved = podHostFromLookup(body);
+                setSelectedGpuPod({
+                    ...row,
+                    hostname: resolved.hostname || null,
+                    hostStatus: resolved.status,
+                    service_name: resolved.serviceName || row.service_name,
+                    namespace: resolved.namespace || row.namespace,
+                    workload_name: resolved.workloadName || row.workload_name,
+                    has_session: resolved.status === 'ready' ? resolved.hasSession : row.has_session,
+                    session_names: resolved.status === 'ready' ? resolved.sessionNames : row.session_names,
+                });
+                if (resolved.status !== 'ready') return;
+                applyResolvedHost(resolved.hostname);
+            })
+            .catch(() => {
+                if (lookup !== hostLookupSeq.current) return;
+                setSelectedGpuPod({ ...row, hostname: null, hostStatus: 'error' });
+            });
+    }, [activeScope, appliedFilters, applyResolvedHost, fetchProfilingStatus, selectedGpuPod, updateURL]);
+
+    const handleSelectionModelChange = useCallback((model) => {
+        const decision = hostSelectionAfterSuggestion({
+            model,
+            currentSelection: selectionModel,
+            selectedPod: selectedGpuPod,
+            appliedFilters,
+            suggestionSelection: suggestionSelectionRef.current,
+        });
+        if (decision.consumeSuggestionSelection) suggestionSelectionRef.current = null;
+        setSelectionModel(model);
+        if (!decision.clearSuggestion) return;
+        suggestionSelectionRef.current = null;
+        setSelectedGpuPod(null);
+        if (!decision.clearHostnameFilter) return;
+        heldSelectionRef.current = model;
+        setFilters(EMPTY_FILTERS);
+        setAppliedFilters(EMPTY_FILTERS);
+        pageRef.current = 0;
+        setPage(0);
+        fetchProfilingStatus(EMPTY_FILTERS, activeScope, { page: 0 });
+        updateURL(activeScope, EMPTY_FILTERS);
+    }, [activeScope, appliedFilters, fetchProfilingStatus, selectedGpuPod, selectionModel, updateURL]);
+
     const handleScopeChange = (_, nextScope) => {
         setActiveScope(nextScope);
         setSelectionModel([]);
@@ -673,7 +827,8 @@ const ProfilingStatusPage = () => {
         nsysSession,
         profilerConfigs,
         maxProcesses,
-    }), [activeScope, duration, enableNsys, enableNsysTimeline, enableNsysTimelineStacks, enableNsysUploadRep, enablePerfSpect, maxProcesses, nsysSession, profilerConfigs, profilingFrequency, profilingMode]);
+        gpuSnapshot: selectedGpuPod,
+    }), [activeScope, duration, enableNsys, enableNsysTimeline, enableNsysTimelineStacks, enableNsysUploadRep, enablePerfSpect, maxProcesses, nsysSession, profilerConfigs, profilingFrequency, profilingMode, selectedGpuPod]);
 
     const executeDryRun = useCallback((action, selectedRows) => {
         const { requests } = buildRequests(action, selectedRows);
@@ -839,7 +994,7 @@ const ProfilingStatusPage = () => {
                         sortModel={sortModel}
                         onSortModelChange={handleSortModelChange}
                         checkboxSelection
-                        onSelectionModelChange={setSelectionModel}
+                        onSelectionModelChange={handleSelectionModelChange}
                         selectionModel={selectionModel}
                     />
                     <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
@@ -859,7 +1014,7 @@ const ProfilingStatusPage = () => {
                     enableNsys={enableNsys}
                     onNsysChange={setEnableNsys}
                     enableNsysTimeline={enableNsysTimeline}
-                    onNsysTimelineChange={setEnableNsysTimeline}
+                    onNsysTimelineChange={handleNsysTimelineChange}
                     enableNsysTimelineStacks={enableNsysTimelineStacks}
                     onNsysTimelineStacksChange={setEnableNsysTimelineStacks}
                     enableNsysUploadRep={enableNsysUploadRep}
@@ -867,6 +1022,11 @@ const ProfilingStatusPage = () => {
                     nsysSessions={nsysSessions}
                     nsysSession={nsysSession}
                     onNsysSessionChange={setNsysSession}
+                    gpuWorklist={gpuWorklist}
+                    gpuWorklistLoading={gpuWorklistLoading}
+                    gpuWorklistError={gpuWorklistError}
+                    selectedGpuPod={selectedGpuPod}
+                    onGpuPodSelect={selectWorklistHost}
                     profilingFrequency={profilingFrequency}
                     onProfilingFrequencyChange={setProfilingFrequency}
                     maxProcesses={maxProcesses}

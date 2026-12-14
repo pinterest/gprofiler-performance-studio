@@ -21,6 +21,7 @@ import React from 'react';
 
 import Icon from '../../common/icon/Icon';
 import { ICONS_NAMES } from '../../common/icon/iconsData';
+import GpuPodSuggestions from '../GpuWorklistPanel';
 
 const ACTION_COLORS = {
     start: { bg: '#16a34a', hover: '#15803d' },
@@ -67,6 +68,11 @@ const ProfilingTopPanel = ({
     nsysSessions = [],
     nsysSession = '',
     onNsysSessionChange = () => {},
+    gpuWorklist = null,
+    gpuWorklistLoading = false,
+    gpuWorklistError = '',
+    selectedGpuPod = null,
+    onGpuPodSelect = () => {},
     profilingFrequency,
     onProfilingFrequencyChange,
     maxProcesses,
@@ -357,6 +363,16 @@ const ProfilingTopPanel = ({
                                         : 'Sessions matching the filters above. Select workloads to limit this to those services or hosts.'}
                                 </Helper>
                             </Box>
+                        )}
+
+                        {enableNsys && enableNsysTimeline && (
+                            <GpuPodSuggestions
+                                loading={gpuWorklistLoading}
+                                error={gpuWorklistError}
+                                data={gpuWorklist}
+                                selectedPod={selectedGpuPod}
+                                onSelect={onGpuPodSelect}
+                            />
                         )}
 
                         <Box>

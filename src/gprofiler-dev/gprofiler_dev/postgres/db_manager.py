@@ -1837,6 +1837,55 @@ class DBManager(metaclass=Singleton):
         rows = self.db.execute(query, values, one_value=False, return_dict=True, fetch_all=True)
         return rows or []
 
+    def lookup_gpu_worklist_pods(self, pod_names: List[str]) -> List[Dict[str, Any]]:
+        """Fresh inventory row for each pod on the GPU worklist.
+
+        One row per pod name. A pod listed on more than one host uses the
+        newest heartbeat. Preferring a host that still has an nsys session
+        would start nsys on the machine the pod left.
+        """
+        if not pod_names:
+            return []
+        query = f"""
+        SELECT DISTINCT ON (hc.pod_name)
+            hc.pod_name,
+            hc.namespace,
+            hc.workload_name,
+            fh.hostname,
+            fh.service_name,
+            fh.nsys_sessions
+        FROM HeartbeatContainers hc
+        JOIN HostHeartbeats fh ON fh.id = hc.host_id
+        WHERE hc.pod_name = ANY(%(pod_names)s)
+          AND fh.heartbeat_timestamp >= NOW() - INTERVAL '{WORKLOAD_FRESH_INTERVAL}'
+        ORDER BY hc.pod_name, fh.heartbeat_timestamp DESC
+        """
+        rows = self.db.execute(
+            query, {"pod_names": list(pod_names)}, one_value=False, return_dict=True, fetch_all=True
+        )
+        return rows or []
+
+    def find_gpu_dcgm_requests(self, service_name: str, hostname: str) -> List[Dict[str, Any]]:
+        """Start requests for this host that carry a ``gpu_dcgm`` snapshot."""
+        query = """
+        SELECT additional_args, created_at
+        FROM ProfilingRequests
+        WHERE service_name = %(service_name)s
+          AND request_type = 'start'
+          AND %(hostname)s = ANY(target_hostnames)
+          AND additional_args ? 'gpu_dcgm'
+        ORDER BY created_at DESC
+        LIMIT 20
+        """
+        rows = self.db.execute(
+            query,
+            {"service_name": service_name, "hostname": hostname},
+            one_value=False,
+            return_dict=True,
+            fetch_all=True,
+        )
+        return rows or []
+
     def get_actively_profiling_hosts_count(self, service_name: Optional[str] = None, host_exclusion_list: Optional[List[str]] = None, host_inclusion_list: Optional[List[str]] = None) -> int:
         """
         Get the count of hosts that are actively profiling.
