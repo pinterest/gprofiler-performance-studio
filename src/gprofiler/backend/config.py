@@ -57,7 +57,12 @@ METRICS_SLI_UUID = os.getenv("METRICS_SLI_UUID", None)
 
 BACKEND_ROOT = os.path.dirname(os.path.realpath(__file__))
 
-MAX_PROFILING_REQUEST_HOSTS = int(os.getenv("MAX_PROFILING_REQUEST_HOSTS", 20))
+# Guardrail on large profiling starts: a start request -- or all the starts of one bulk call together --
+# that resolves to more hosts than MAX_START_REQUEST_HOSTS is rejected, dry runs included. Stops are never
+# limited. Starts above START_CONFIRMATION_HOSTS ask for an extra confirmation in the UI.
+MAX_START_REQUEST_HOSTS = int(os.getenv("MAX_START_REQUEST_HOSTS", 1000))
+START_CONFIRMATION_HOSTS = int(os.getenv("START_CONFIRMATION_HOSTS", 100))
+PROFILING_SUPPORT_CONTACT = os.getenv("PROFILING_SUPPORT_CONTACT", "the gProfiler support team")
 
 # S3 key prefix (after S3_PATH_PREFIX) where trace reports are published
 TRACE_REPORTS_S3_PREFIX = os.getenv("TRACE_REPORTS_S3_PREFIX", "trace_reports").strip("/")
@@ -66,4 +71,3 @@ TRACE_REPORTS_S3_PREFIX = os.getenv("TRACE_REPORTS_S3_PREFIX", "trace_reports").
 # Caps concurrent requests per worker; requests beyond GPROFILER_POSTGRES_POOL_SIZE
 # wait for a pooled DB connection. 0 keeps the framework default.
 WEBAPP_THREAD_POOL_SIZE = int(os.getenv("GPROFILER_WEBAPP_THREAD_POOL_SIZE", 0))
-MAX_SIMULTANEOUS_PROFILING_HOSTS_PERCENT = int(os.getenv("MAX_SIMULTANEOUS_PROFILING_HOSTS", 10))
