@@ -385,6 +385,11 @@ never materialized in the application:
 - `service` and `host` scopes resolve to host-level targets with a null PID list
 - `namespace`, `workload`, `pod`, `container`, and `process` scopes inner-join
   through to processes and resolve to per-host PID sets
+- a `container` or `process` selector that carries a `hostname` matches on that
+  host only, because those status rows are one per host. `namespace` and `pod`
+  rows span hosts, so the representative `hostname` they carry is ignored
+- a `process` selector with a `pid` selects that process; without one, its
+  `process_name` (plus optional container/pod/namespace) selects every match
 
 Only hosts whose last heartbeat falls inside the freshness window are eligible.
 A selection resolving to zero active targets is rejected with `422` and no
@@ -669,6 +674,11 @@ window referenced below is the active-host heartbeat window
 - **AT-S7 — Workload scope resolves to PIDs.** *Given* a `process`, `container`,
   or `pod` selection, *When* a start request is submitted, *Then* it resolves to
   `hostname -> [pid, ...]` and the resulting commands carry exactly those PIDs.
+- **AT-S7a — A row resolves to its own targets.** *Given* a selected
+  `container` or `process` row on host `H` whose container name, process name
+  or PID also exists on other hosts of the service, *When* a start or stop is
+  submitted, *Then* it resolves to `H` only, and a `process` row to its own PID
+  only. A `namespace` or `pod` row still resolves to every host of the group.
 - **AT-S8 — Empty resolution is rejected.** *Given* a selection that resolves to
   zero active targets, *When* submitted, *Then* the API responds `422` and no
   command is created.
