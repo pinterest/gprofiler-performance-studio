@@ -24,6 +24,10 @@ CURRENT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
 ENABLE_CERT_RELOAD="${GPROFILER_ENABLE_CERT_RELOAD:-false}"
 CERT_RELOAD_PERIOD="${GPROFILER_CERT_RELOAD_PERIOD:-21600}"  # Default: 6 hours (21600 seconds)
 
+# In-container nginx log rotation. Disable when /var/log/nginx is mounted from the host
+# and rotated there, so the same files are not rotated by two logrotate instances.
+ENABLE_LOGROTATE="${GPROFILER_ENABLE_LOGROTATE:-true}"
+
 if [[ "${GUNICORN_PROCESS_COUNT:-}" == "" ]]; then
     GUNICORN_PROCESS_COUNT=$(nproc)
     echo GUNICORN_PROCESS_COUNT not specified. Using "${GUNICORN_PROCESS_COUNT}"
@@ -58,7 +62,9 @@ gunicorn_cmd_line=" --workers=${GUNICORN_PROCESS_COUNT} \
 function clean_up {
     kill "${GUNICORN_PID}"
     kill "${NGINX_PID}"
-    kill "${ROTATE_LOGS_PID}" 2>/dev/null || true
+    if [[ "${ROTATE_LOGS_PID:-}" != "" ]]; then
+        kill "${ROTATE_LOGS_PID}" 2>/dev/null || true
+    fi
     if [[ "${CERT_RELOAD_PID:-}" != "" ]]; then
         kill "${CERT_RELOAD_PID}" 2>/dev/null || true
     fi
@@ -93,9 +99,17 @@ GUNICORN_PID=$!
 nginx -g "daemon off;" &
 NGINX_PID=$!
 
-# Start log rotation background process
-rotate_logs &
-ROTATE_LOGS_PID=$!
+BACKGROUND_PIDS=("${GUNICORN_PID}" "${NGINX_PID}")
+
+# Start log rotation process if enabled
+if [[ "${ENABLE_LOGROTATE}" == "true" ]]; then
+    echo "In-container log rotation enabled"
+    rotate_logs &
+    ROTATE_LOGS_PID=$!
+    BACKGROUND_PIDS+=("${ROTATE_LOGS_PID}")
+else
+    echo "In-container log rotation disabled"
+fi
 
 # Start certificate reload process if enabled
 if [[ "${ENABLE_CERT_RELOAD}" == "true" ]]; then
@@ -106,4 +120,4 @@ else
     echo "Certificate auto-reload disabled"
 fi
 
-wait ${GUNICORN_PID} ${NGINX_PID} ${ROTATE_LOGS_PID}
+wait "${BACKGROUND_PIDS[@]}"
