@@ -20,10 +20,11 @@
     G3  Downstream calls          many small or serial calls into another service
     G4  ML scoring and retrieval  seen only through callers; memory holds the hosts
 
-The findings come from the serving headroom skill. This module recomputes, from the evidence file
-alone, the parts of a finding that are arithmetic: which group the evidence puts a cluster in, the
-dollar size, and the limits a size or a timing has to respect. A finding that disagrees with the
-recomputed value fails the check. Thresholds come from ``serving_headroom_rules.json``.
+The findings come from an analyzer: a skill run by an agent, or the rules as code in
+``serving_headroom_findings.py``. This module recomputes, from the evidence file alone, the parts of
+a finding that are arithmetic: which group the evidence puts a cluster in, the dollar size, and the
+limits a size or a timing has to respect. A finding that disagrees with the recomputed value fails
+the check. Thresholds come from ``serving_headroom_rules.json``.
 """
 
 from __future__ import annotations
@@ -44,7 +45,7 @@ def load_index(path: str = _INDEX_PATH) -> RuleIndex:
         return RuleIndex(json.load(f))
 
 
-def _lowest(value: Any) -> Optional[float]:
+def lowest_share(value: Any) -> Optional[float]:
     """A share given as one number, or as a number per surface (then the lowest counts)."""
     if contract.is_number(value):
         return value
@@ -67,7 +68,7 @@ def classify(cluster: Dict[str, Any], index: RuleIndex) -> Optional[str]:
     shares = [v for v in (cluster.get("path_share_pct") or {}).values() if contract.is_number(v)]
     if not shares:
         return None
-    outside_wait = _lowest(cluster.get("outside_wait_pct"))
+    outside_wait = lowest_share(cluster.get("outside_wait_pct"))
     on_path = max(shares) >= index.threshold("G1.1", "max_path_share_pct")
     waits_outside = outside_wait is not None and outside_wait >= index.threshold("G1.2", "min_outside_wait_pct")
     return "G2" if on_path and not waits_outside else "G1"
@@ -90,7 +91,7 @@ def headroom_usd(utilization: Dict[str, Any], index: RuleIndex) -> Optional[floa
     return cost * share
 
 
-def _holds_shard(cluster: Dict[str, Any]) -> bool:
+def hosts_hold_shard(cluster: Dict[str, Any]) -> bool:
     """Each host keeps a shard of an index, a cache or a data store, so removing a host removes data."""
     return (cluster.get("utilization") or {}).get("holds_shard") is True or cluster.get("holds_shard") is True
 
@@ -99,12 +100,12 @@ def _profile_env(cluster: Optional[Dict[str, Any]]) -> Optional[str]:
     return ((cluster or {}).get("profile") or {}).get("env")
 
 
-def _network_optimized(instance_types: Any) -> bool:
+def network_optimized(instance_types: Any) -> bool:
     """Families whose name ends in ``n`` before the dot, such as c7gn or m6in."""
     return any(str(t).split(".", 1)[0].endswith("n") for t in (instance_types or []))
 
 
-def _call_saving_ms(call: Dict[str, Any]) -> Optional[float]:
+def call_saving_ms(call: Dict[str, Any]) -> Optional[float]:
     """The most a call group could shed by merging its rounds."""
     if contract.is_number(call.get("group_ms")) and contract.is_number(call.get("longest_round_ms")):
         return call["group_ms"] - call["longest_round_ms"]
@@ -240,7 +241,7 @@ class CanRunHotter(ServingAnalyzer):
         group = classify(cluster, self.index)
         check.recomputed["group"] = group
         # A tier seen only through its callers can be handed over when its hosts hold no shard.
-        holds_shard = _holds_shard(cluster)
+        holds_shard = hosts_hold_shard(cluster)
         handed_over = "G4.3" in finding["rules"] and group == "G4" and not holds_shard
         if group != "G1" and not handed_over:
             problems.append(f"group: the evidence puts {name} in {group or 'no group'}, not G1")
@@ -266,8 +267,7 @@ class CanRunHotter(ServingAnalyzer):
                 ("it is seen only through its callers", cluster.get("traced") == "client_spans_only"),
                 (
                     "the network may be the limit",
-                    cluster.get("tier_role") == "fan_out_root"
-                    and _network_optimized(utilization.get("instance_types")),
+                    cluster.get("tier_role") == "fan_out_root" and network_optimized(utilization.get("instance_types")),
                 ),
             )
             if applies
@@ -366,7 +366,7 @@ class DownstreamCalls(ServingAnalyzer):
         if size["kind"] == contract.TIME:
             if finding["confidence"] == "measured":
                 problems.append("confidence: time a fix would save is inferred, not measured")
-            savings = [s for s in (_call_saving_ms(c) for c in (pattern or entries)) if s is not None]
+            savings = [s for s in (call_saving_ms(c) for c in (pattern or entries)) if s is not None]
             check.recomputed["max_ms_off_path"] = round(sum(savings), 3) if savings else None
             if not savings:
                 problems.append("size: the evidence has no round timings to size the saving from")
@@ -427,7 +427,7 @@ class MlScoringAndRetrieval(ServingAnalyzer):
 
         # Memory holds the hosts only when each host keeps a shard and CPU alone would have room.
         utilization = cluster.get("utilization") or {}
-        if not _holds_shard(cluster):
+        if not hosts_hold_shard(cluster):
             problems.append(f"{name} holds no shard, so memory does not hold its hosts; it belongs to G1")
         expected = headroom_usd(utilization, self.index)
         if expected is not None and expected <= 0:

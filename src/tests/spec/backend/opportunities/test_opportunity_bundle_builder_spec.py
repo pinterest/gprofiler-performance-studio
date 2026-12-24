@@ -26,7 +26,7 @@ from pathlib import Path
 
 import pytest
 from backend.opportunities import contract, ledger
-from backend.opportunities.analyzers import serving_headroom
+from backend.opportunities.analyzers import serving_headroom, serving_headroom_findings
 from opportunity_support import finding, make_pipeline, run_payload
 
 TRACE_REPORTS = Path(__file__).resolve().parents[4] / "gprofiler_indexer" / "trace_reports"
@@ -110,3 +110,22 @@ def test_a_finding_the_built_evidence_does_not_support_fails_the_check(bundle, b
     row = book.get("g2-feed-api-prod")
     assert row["status"] == ledger.CHECK_FAILED
     assert any("no CPU share for gc" in problem for problem in row["check_result"]["problems"])
+
+
+def test_the_rules_as_code_read_a_built_bundle_and_the_check_passes_what_they_report(bundle, book, clock):
+    pipeline = make_pipeline(book, clock)
+
+    result = serving_headroom_findings.report(bundle)
+    pipeline.ingest_run(run_payload(result["opportunities"], bundle=bundle), "analyzer")
+
+    rows = {row["opportunity_id"]: row for row in book.list()}
+    assert {name: row["status"] for name, row in rows.items()} == {
+        "g2-feed-api-prod": ledger.CHECKED,
+        "g2-ranker-prod": ledger.CHECKED,
+        "g4-search-prod-tracing": ledger.CHECKED,
+    }
+    # The same $47,450 and the same 25% of CPU in serialization as the finding written by hand above.
+    assert rows["g2-feed-api-prod"]["usd_per_year"] == 47_450
+    assert rows["g2-feed-api-prod"]["finding"]["category"] == "serde"
+    # The builder counted two traces of the surface, and the rules ask for thirty.
+    assert {row["finding"]["confidence"] for name, row in rows.items() if name.startswith("g2-")} == {"hypothesis"}

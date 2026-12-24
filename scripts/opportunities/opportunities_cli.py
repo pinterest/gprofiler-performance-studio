@@ -22,11 +22,13 @@
     advance   run the code stations on whatever is ready
     sync      read the state of every open ticket
     summary   the latest run and the ledger in a few lines, to post where the team reads
+    analyze   run the rules as code on an evidence file and write the result (runs here, no backend needed)
     score     score an analyzer's result against a frozen test set (runs here, no backend needed)
 
 The first six talk to the backend and need only the Python standard library. The address and the
 station token come from --url / --token or from OPPORTUNITY_API_URL / OPPORTUNITY_STATION_TOKEN.
 
+    opportunities_cli.py analyze --bundle bundle.json --out result.json
     opportunities_cli.py submit --bundle bundle.json --result result.json --scope home-feed
     opportunities_cli.py pending --limit 10 > work.json
     opportunities_cli.py verify g1-ranker --run-id <run> --verdict supported --confidence 0.9 --note "..."
@@ -36,6 +38,7 @@ station token come from --url / --token or from OPPORTUNITY_API_URL / OPPORTUNIT
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -198,7 +201,50 @@ def cmd_summary(args: argparse.Namespace) -> int:
     return 0
 
 
-# ------------------------------------------------------------------ scoring against a frozen set
+# ------------------------------------------------------------------ what runs here, on the backend's own code
+
+
+def _use_backend_code() -> None:
+    for package in ("gprofiler", "gprofiler-dev"):
+        if str(REPO_ROOT / "src" / package) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT / "src" / package))
+
+
+def analyze(bundle: Any, family: str, skip_clusters: Optional[str], min_usd: float, min_ms: float) -> Dict[str, Any]:
+    """The findings a family's thresholds decide from the evidence file alone. No model is called."""
+    _use_backend_code()
+    from backend.opportunities import analyzers, contract
+    from backend.opportunities.analyzers.serving_headroom_findings import Scope
+
+    rules_as_code = analyzers.rules_as_code(family)
+    if rules_as_code is None:
+        raise Refused(f"the rules of {family} do not run as code")
+    problems = contract.bundle_problems(bundle)
+    if problems:
+        raise Refused("the evidence file cannot be used: " + "; ".join(problems[:10]))
+    try:
+        skip = re.compile(skip_clusters) if skip_clusters else None
+    except re.error as e:
+        raise Refused(f"--skip-clusters is not a regular expression: {e}")
+    result: Dict[str, Any] = rules_as_code(bundle, scope=Scope(skip, min_usd, min_ms))
+    return result
+
+
+def cmd_analyze(args: argparse.Namespace) -> int:
+    result = analyze(load(args.bundle), args.family, args.skip_clusters, args.min_usd_per_year, args.min_ms_off_path)
+    with open(args.out, "w") as f:
+        json.dump(result, f, indent=2)
+        f.write("\n")
+    groups: Dict[str, int] = {}
+    for finding in result["opportunities"]:
+        groups[finding["group"]] = groups.get(finding["group"], 0) + 1
+    found = ", ".join(f"{count} in {group}" for group, count in sorted(groups.items())) or "none"
+    print(f"{args.out}: {len(result['opportunities'])} findings ({found})")
+    for name, buckets in result["totals"].items():
+        print(f"  {name}: " + ", ".join(f"{bucket} {usd(amount)}" for bucket, amount in buckets.items()))
+    for note in result["notes"]:
+        print(f"  note: {note}")
+    return 0
 
 
 def _checked(family: str, version: str, bundle: Any, findings: List[Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
@@ -206,9 +252,7 @@ def _checked(family: str, version: str, bundle: Any, findings: List[Any]) -> Tup
 
     Returns what the ingest said and, per finding id, its ledger row.
     """
-    for package in ("gprofiler", "gprofiler-dev"):
-        if str(REPO_ROOT / "src" / package) not in sys.path:
-            sys.path.insert(0, str(REPO_ROOT / "src" / package))
+    _use_backend_code()
     from backend.opportunities import ledger
     from backend.opportunities.pipeline import Pipeline
     from backend.opportunities.policy import load_policy
@@ -348,6 +392,15 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("advance", help="run the code stations").set_defaults(run=cmd_advance)
     commands.add_parser("sync", help="read ticket states").set_defaults(run=cmd_sync)
     commands.add_parser("summary", help="the latest run and the ledger in a few lines").set_defaults(run=cmd_summary)
+
+    analyzed = commands.add_parser("analyze", help="run the rules as code on an evidence file")
+    analyzed.add_argument("--bundle", required=True, help="the evidence file")
+    analyzed.add_argument("--out", required=True, help="where to write the result, to hand over with submit")
+    analyzed.add_argument("--family", default="serving-headroom")
+    analyzed.add_argument("--skip-clusters", help="a regular expression; clusters whose name matches get no finding")
+    analyzed.add_argument("--min-usd-per-year", type=float, default=0, help="leave out dollar findings under this")
+    analyzed.add_argument("--min-ms-off-path", type=float, default=0, help="leave out time findings under this")
+    analyzed.set_defaults(run=cmd_analyze)
 
     scored = commands.add_parser("score", help="score an analyzer against a frozen test set")
     scored.add_argument(

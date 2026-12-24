@@ -23,7 +23,7 @@ group that is not registered cannot be recomputed, so it never reaches a person.
 from functools import lru_cache
 from typing import Any, Callable, Dict, List, Optional
 
-from backend.opportunities.analyzers import serving_headroom
+from backend.opportunities.analyzers import serving_headroom, serving_headroom_findings
 from backend.opportunities.analyzers.base import Analyzer
 
 
@@ -51,3 +51,13 @@ _TOTALS: Dict[str, Callable[[List[Dict[str, Any]]], Dict[str, Dict[str, int]]]] 
 def family_totals(family: str, findings: List[Dict[str, Any]]) -> Optional[Dict[str, Dict[str, int]]]:
     add_up = _TOTALS.get(family)
     return add_up(findings) if add_up else None
+
+
+# The families whose rules also run as code: the findings the thresholds decide from the evidence alone.
+_RULES_AS_CODE: Dict[str, Callable[..., Dict[str, Any]]] = {
+    serving_headroom.FAMILY: serving_headroom_findings.report,
+}
+
+
+def rules_as_code(family: str) -> Optional[Callable[..., Dict[str, Any]]]:
+    return _RULES_AS_CODE.get(family)

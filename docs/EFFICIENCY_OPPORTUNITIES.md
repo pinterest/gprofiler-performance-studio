@@ -16,7 +16,7 @@ Everything is kept on one ledger in PostgreSQL (`EfficiencyOpportunities`, with 
 | Station | Run by | What it does |
 | --- | --- | --- |
 | 1 Bundle builder | `evidence_bundle.py`, outside the backend | Writes one evidence file per run from traces, profiles and cluster facts: time windows, clusters, calls. See [Build an evidence bundle](EVIDENCE_BUNDLE.md). |
-| 2 Analyzers | an agent or code, outside the backend | Read the evidence file and report findings. |
+| 2 Analyzers | code (`opportunities_cli.py analyze`) or an agent, outside the backend | Read the evidence file and report findings. See [The rules as code](#the-rules-as-code). |
 | 3 Recompute check | backend code | Recomputes the group, the dollars and the totals from the evidence file. A mismatch drops the finding and counts as an analyzer error. |
 | 4 Verifier | an agent, outside the backend | Gives each checked finding a verdict: supported, conflicting or refuted. |
 | 5 Confidence gate | backend code | Routes a verified finding: dropped, to an expert, or straight to a ticket. |
@@ -47,6 +47,21 @@ finding that comes back in a later run keeps its row, because ids are stable (`g
 The agents hold the station token and nothing else. The most an agent can do is propose a finding
 or give a verdict on one. Text in a finding comes from traces and profiles, so nothing treats it as
 instructions, and the ticket workflow escapes it.
+
+### How the stations reach the backend
+
+The stations outside the backend never read or write the database. Each makes a plain HTTP call with
+a JSON body, and sends the station token in `X-Opportunity-Station-Token`.
+
+| Call | Made by | What it carries |
+| --- | --- | --- |
+| `POST /api/opportunities/runs` | an analyzer | One run: the evidence file, the findings, the scope and the analyzer's name. The answer says what was proposed, unchanged, withdrawn or not well formed. |
+| `GET /api/opportunities/pending_verification` | the verifier | Nothing. The answer is the work list: each checked finding with its evidence, its rules and the other findings on its clusters. |
+| `POST /api/opportunities/{id}/verification` | the verifier | A verdict, a confidence, a note, and the run the verdict was formed on. |
+| `POST /api/opportunities/advance` | a scheduler | Nothing. It runs the code stations on whatever is ready. |
+| `POST /api/opportunities/tickets/sync` | a scheduler | Nothing. It reads the state of every open ticket. |
+
+`opportunities_cli.py` makes these calls; see [Run the stations](#run-the-stations).
 
 ## The pages
 
@@ -155,8 +170,11 @@ cli=scripts/opportunities/opportunities_cli.py
 # Station 1: build the evidence file (docs/EVIDENCE_BUNDLE.md).
 python3 src/gprofiler_indexer/trace_reports/evidence_bundle.py --config config.json --out-dir out
 
-# Station 2: hand over the evidence file and the analyzer's result. The code stations run on it at once.
-python3 $cli submit --bundle out/bundle.json --result result.json --scope home-feed
+# Station 2: the rules as code read the evidence file and write a result. An agent's result has the same shape.
+python3 $cli analyze --bundle out/bundle.json --out out/result.json
+
+# Hand over the evidence file and the result. The code stations run on it at once.
+python3 $cli submit --bundle out/bundle.json --result out/result.json --scope home-feed
 
 # Station 4: the verifier reads its work list and gives a verdict on each finding.
 python3 $cli pending --limit 10 > work.json
@@ -178,6 +196,39 @@ The evidence file and the result follow the shapes in
 `src/tests/spec/backend/opportunities/frozen/serving_demo` is a complete example of both.
 [How the evidence bundle is computed](EVIDENCE_BUNDLE_METHOD.md) says what each number in the
 evidence file means.
+
+## The rules as code
+
+An analyzer family is a rule index: groups, rules, and the thresholds of each rule. The serving
+headroom index is `src/gprofiler/backend/opportunities/analyzers/serving_headroom_rules.json`. Two
+kinds of analyzer report findings from it, in the same shape and through the same check:
+
+- **Code.** `opportunities_cli.py analyze` reports a finding wherever the numbers in the evidence
+  file meet a rule's thresholds. It calls no model, so the same evidence file gives the same result.
+- **An agent.** A skill applies the rules that take judgement: why a cluster runs cold, whether its
+  own work would queue with fewer hosts, which frames of a profile to fix. This repository does not
+  ship one.
+
+What the code reports, for each group of the serving headroom index:
+
+| Group | Finding | Size |
+| --- | --- | --- |
+| G1 Can run hotter | A cluster with under 5% of every request path, or one that spends 80% of its time there waiting on an outside party, when memory and disk are under 90% and CPU is under target. | Dollars from the headroom formula. An upper bound when hosts hold a shard. |
+| G2 Latency first | Every other cluster on a request path, with the cost category most of its CPU goes to when a profile shows one at 2% or more. | Dollars from the same formula, after the latency fix. No dollars when it runs over target or memory holds the hosts. |
+| G3 Downstream calls | A caller and a callee with serial rounds or five calls side by side, and a cluster that goes to storage in rounds. | Milliseconds off the request for rounds. No size for calls side by side. |
+| G4 ML scoring and retrieval | A tier seen only through its callers: the tracing gap, and the memory that holds its hosts when they hold a shard. | Never counted. |
+
+A finding from code says in `not_measured` what it did not look at, and its claim is `inferred`
+unless it only states what was measured. It becomes a `hypothesis` when the path share rests on
+fewer traces than `min_traces_per_surface`.
+
+Three flags set what a run leaves out. The result's notes name everything left out and why.
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--skip-clusters` | none | A regular expression. Clusters whose name matches get no finding: canary and control twins of a prod cluster, for example. |
+| `--min-usd-per-year` | `0` | Leaves out dollar findings under this. |
+| `--min-ms-off-path` | `0` | Leaves out time findings under this. |
 
 ## Check an analyzer before it runs on real evidence
 
@@ -242,7 +293,9 @@ curl -X POST 'http://127.0.0.1:8089/dev/close/RANK-1?resolution=Done'
 ## Limits
 
 - The analyzers and the verifier run outside the backend. This repository holds the bundle builder,
-  their contract, the checks on what they report, and one rule index (`serving-headroom`).
+  their contract, the checks on what they report, one rule index (`serving-headroom`) and its rules
+  as code. It holds no agent: no skill for an analyzer or for the verifier, and nothing that calls a
+  model.
 - The bundle builder reads traces and profiles itself. Utilization, cost, autoscaler settings and
   owners come from a table file or from a plugin the deployment writes for its own systems.
 - The outcome measure is a first cut: the change in the cluster's cost between the run before the

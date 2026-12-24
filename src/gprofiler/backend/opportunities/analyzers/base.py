@@ -15,10 +15,11 @@
 #
 """What every analyzer gives the code stations: its rules, a recompute check and an outcome measure.
 
-An analyzer covers one kind of bottleneck. The findings themselves come from outside this package:
-a skill run by an agent, or code, reads the evidence file and reports findings in the shape
-``contract.py`` describes. What lives here is the part that must not be left to an agent: how to
-recompute a finding's numbers and group from the evidence, and how to measure what a fix saved.
+An analyzer covers one kind of bottleneck. The findings themselves come from a station outside the
+backend: a skill run by an agent, or a family's rules as code, reads the evidence file and reports
+findings in the shape ``contract.py`` describes. What lives here is the part that must not be left
+to an agent: how to recompute a finding's numbers and group from the evidence, and how to measure
+what a fix saved.
 """
 
 from __future__ import annotations
@@ -34,6 +35,8 @@ class RuleIndex:
         self.version: str = data["version"]
         self.groups: Dict[str, str] = data["groups"]
         self.rules: Dict[str, Dict[str, Any]] = data["rules"]
+        # Thresholds of the family as a whole, such as how many traces a surface needs.
+        self.thresholds: Dict[str, float] = data.get("thresholds", {})
         # What CPU is spent on, whatever the service: the names a finding may put in ``category``.
         self.cost_categories: Dict[str, str] = data.get("cost_categories", {})
         self.usd_tolerance: float = data.get("recompute", {}).get("usd_tolerance", 1)
