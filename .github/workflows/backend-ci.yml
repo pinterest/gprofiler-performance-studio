@@ -29,6 +29,8 @@ on:
       - 'src/gprofiler/*.py'
       - 'src/gprofiler/backend/**'
       - 'src/gprofiler_logging/**'
+      # The spec tests check the evidence file this builds against the backend's contract.
+      - 'src/gprofiler_indexer/trace_reports/**'
       - 'src/tests/**'
       - '.github/workflows/backend-ci.yml'
 

@@ -46,6 +46,31 @@
       "max_calls_per_run": 30
     }
   },
+  "evidence": {
+    "_comment": "evidence_bundle.py: the evidence file for the efficiency opportunity analyzers (docs/EVIDENCE_BUNDLE.md). surfaces: a surface is one backend request, named by service, cluster, op and tags, and its traces are a random draw of it; a client root draws page loads instead and names the request under entry. cluster_rewrites: cut a cluster tag that carries a replica set or a pod back to the cluster. aliases: a cluster's name in the profiler and in capacity data when it differs from its name in traces. untraced_callees: what a client span with no server span under it is (kind storage, outside, cluster for one of your own that does not trace, or own for a step inside the process that the tracer records as a client span). cost_categories: replaces the starter patterns of a category, null drops it. sources: where utilization, cost, autoscaler settings and owners come from, merged in order; a plugin adds source types for your own metrics and inventory systems and runs with everything the script can do.",
+    "surfaces": [
+      {"name": "home", "service": "api", "tags": {"http.path": "/v1/feeds/home/"}, "traces": 30},
+      {"name": "checkout", "cluster": "checkout-prod", "op": "placeorder", "traces": 30},
+      {"name": "home-phones", "root": "home_render", "platform": "web", "tags": {"device.type": "phone"},
+       "entry": {"service": "api", "tags": {"http.path": "/v1/feeds/home/"}}, "traces": 30, "draw_factor": 40}
+    ],
+    "cluster_rewrites": [{"match": "-[0-9a-f]{8,10}-[0-9a-z]{5}$", "to": ""}],
+    "trace_hours": 24,
+    "profile_hours": 1,
+    "utilization_days": 7,
+    "clusters": ["batch-export-prod"],
+    "aliases": {"checkout-prod": "checkout"},
+    "untraced_callees": [
+      {"remote": "^memcache$", "tag": "cache.pool", "kind": "storage", "callee": "memcache:{tag}"},
+      {"remote": "^payments\\.example\\.com$", "kind": "outside", "callee": "{remote}"},
+      {"service": "^search-client$", "kind": "cluster", "callee": "search-prod"},
+      {"name": "^com\\.example\\.", "kind": "own"}
+    ],
+    "cost_categories": {"serde": ["com/fasterxml/jackson/", "com/google/protobuf/", "com/example/codec/"]},
+    "env_patterns": {"canary": "canary", "staging": "staging", "dev": "(^|-)dev(-|$)", "prod": "(^|-)prod(-|$)"},
+    "plugins": [],
+    "sources": [{"type": "table", "path": "cluster-facts.example.json"}]
+  },
   "reports": [
     {"id": "web-home-render", "label": "web: home render (end to end)", "root": "home_render",
      "platform": "web", "agg": 10},

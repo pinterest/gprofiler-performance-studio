@@ -397,6 +397,7 @@ class Node:
         "kind",
         "parent_id",
         "service",
+        "remote",
         "name",
         "start",
         "dur",
@@ -420,6 +421,8 @@ class Node:
         self.kind = (s.get("kind") or "LOCAL").upper()
         self.parent_id = s.get("parentId")
         self.service = (s.get("localEndpoint") or {}).get("serviceName") or s.get("service") or "?"
+        # The other end of a call, as the caller names it. Often the only name an untraced callee has.
+        self.remote: Optional[str] = (s.get("remoteEndpoint") or {}).get("serviceName") or None
         self.name = s.get("name") or "?"
         self.start = int(s.get("timestamp") or int(s.get("timestamp_millis", 0)) * 1000)  # us
         self.dur = int(s.get("duration") or 0)

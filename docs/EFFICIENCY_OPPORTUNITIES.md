@@ -15,7 +15,7 @@ Everything is kept on one ledger in PostgreSQL (`EfficiencyOpportunities`, with 
 
 | Station | Run by | What it does |
 | --- | --- | --- |
-| 1 Bundle builder | outside the backend | Writes one evidence file per run: time windows, clusters, calls. |
+| 1 Bundle builder | `evidence_bundle.py`, outside the backend | Writes one evidence file per run from traces, profiles and cluster facts: time windows, clusters, calls. See [Build an evidence bundle](EVIDENCE_BUNDLE.md). |
 | 2 Analyzers | an agent or code, outside the backend | Read the evidence file and report findings. |
 | 3 Recompute check | backend code | Recomputes the group, the dollars and the totals from the evidence file. A mismatch drops the finding and counts as an analyzer error. |
 | 4 Verifier | an agent, outside the backend | Gives each checked finding a verdict: supported, conflicting or refuted. |
@@ -152,8 +152,11 @@ the Python standard library. It reads the address and the token from `OPPORTUNIT
 ```bash
 cli=scripts/opportunities/opportunities_cli.py
 
-# Stations 1 and 2: hand over the evidence file and the analyzer's result. The code stations run on it at once.
-python3 $cli submit --bundle bundle.json --result result.json --scope home-feed
+# Station 1: build the evidence file (docs/EVIDENCE_BUNDLE.md).
+python3 src/gprofiler_indexer/trace_reports/evidence_bundle.py --config config.json --out-dir out
+
+# Station 2: hand over the evidence file and the analyzer's result. The code stations run on it at once.
+python3 $cli submit --bundle out/bundle.json --result result.json --scope home-feed
 
 # Station 4: the verifier reads its work list and gives a verdict on each finding.
 python3 $cli pending --limit 10 > work.json
@@ -173,6 +176,8 @@ opportunity, so a retry finds the ticket instead of filing a second one.
 The evidence file and the result follow the shapes in
 `src/gprofiler/backend/opportunities/contract.py`. The frozen test set in
 `src/tests/spec/backend/opportunities/frozen/serving_demo` is a complete example of both.
+[How the evidence bundle is computed](EVIDENCE_BUNDLE_METHOD.md) says what each number in the
+evidence file means.
 
 ## Check an analyzer before it runs on real evidence
 
@@ -236,8 +241,10 @@ curl -X POST 'http://127.0.0.1:8089/dev/close/RANK-1?resolution=Done'
 
 ## Limits
 
-- The analyzers and the verifier run outside the backend. This repository holds their contract, the
-  checks on what they report, and one rule index (`serving-headroom`).
+- The analyzers and the verifier run outside the backend. This repository holds the bundle builder,
+  their contract, the checks on what they report, and one rule index (`serving-headroom`).
+- The bundle builder reads traces and profiles itself. Utilization, cost, autoscaler settings and
+  owners come from a table file or from a plugin the deployment writes for its own systems.
 - The outcome measure is a first cut: the change in the cluster's cost between the run before the
   ticket and the first run after the fix. It does not separate the fix from other changes.
 - The scorecard counts check and verifier results once per run, so a finding that is re-checked

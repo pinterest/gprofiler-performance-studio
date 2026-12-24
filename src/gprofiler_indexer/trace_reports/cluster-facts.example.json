@@ -1,0 +1,33 @@
+{
+  "_comment": "Example of a 'table' source for evidence_bundle.py: cluster facts somebody supplied. Every field is optional, and a plugin source returns the same shape. Leave out what you do not know.",
+  "clusters": {
+    "checkout-prod": {
+      "owner": "checkout-team",
+      "tier_role": null,
+      "utilization": {
+        "cpu_avg_pct": 34,
+        "cpu_p95_pct": 41,
+        "mem_p95_pct": 52,
+        "disk_p95_pct": 18,
+        "hosts": 120,
+        "instance_types": ["m1.large", "m1.xlarge"],
+        "instance_mix": {"m1.large": 90, "m1.xlarge": 30},
+        "holds_shard": false
+      },
+      "autoscaler": {
+        "cpu_band_pct": [40, 60],
+        "min_replicas": 80,
+        "max_replicas": 200,
+        "scale_down_below_pct": 30,
+        "source": "deploy config, 2026-12-01"
+      },
+      "load_test": {"knee_fleet_cpu_pct": 72, "what_broke": "p99 latency"}
+    },
+    "search-prod": {
+      "owner": "search-team",
+      "utilization": {"cpu_avg_pct": 22, "cpu_p95_pct": 30, "hosts": 40, "usd_per_year": 410000, "holds_shard": true}
+    }
+  },
+  "rates_usd_per_hour": {"m1.large": 0.1, "m1.xlarge": 0.2},
+  "missing": []
+}
