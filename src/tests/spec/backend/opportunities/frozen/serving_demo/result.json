@@ -152,6 +152,7 @@
       "clusters": [
         "feed-api"
       ],
+      "category": "serde",
       "finding": "feed-api is 38% of the home request, and 21% of its CPU is JSON encoding of the response.",
       "ask": "Fix response encoding first; hosts can come out once p99 holds at a higher CPU target.",
       "when": "after_latency_fix",

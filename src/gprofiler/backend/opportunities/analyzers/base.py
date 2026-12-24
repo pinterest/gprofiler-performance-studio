@@ -34,6 +34,8 @@ class RuleIndex:
         self.version: str = data["version"]
         self.groups: Dict[str, str] = data["groups"]
         self.rules: Dict[str, Dict[str, Any]] = data["rules"]
+        # What CPU is spent on, whatever the service: the names a finding may put in ``category``.
+        self.cost_categories: Dict[str, str] = data.get("cost_categories", {})
         self.usd_tolerance: float = data.get("recompute", {}).get("usd_tolerance", 1)
         self.ms_tolerance: float = data.get("recompute", {}).get("ms_tolerance", 0.05)
 

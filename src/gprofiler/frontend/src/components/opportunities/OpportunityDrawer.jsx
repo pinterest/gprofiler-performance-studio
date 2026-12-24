@@ -45,6 +45,7 @@ import {
     eventText,
     formatPercent,
     formatUsd,
+    kindLabel,
     sizeOf,
     WHEN_LABELS,
 } from './opportunityLogic.mjs';
@@ -556,6 +557,9 @@ const OpportunityDrawer = ({ id, view, settings, prices, name, onClose, onOpen, 
                                 <Typography sx={{ fontSize: 18, fontWeight: 600, lineHeight: '26px' }}>
                                     {row.group_title}: {row.clusters.join(', ')}
                                 </Typography>
+                            )}
+                            {row?.kind?.rule_title && (
+                                <Typography sx={{ ...SMALL, color: 'text.secondary' }}>{kindLabel(row)}</Typography>
                             )}
                         </Box>
                         <IconButton aria-label='Close' onClick={onClose} size='small'>

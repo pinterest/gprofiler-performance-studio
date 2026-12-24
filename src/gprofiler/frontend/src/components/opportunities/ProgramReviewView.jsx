@@ -16,12 +16,13 @@
      */
 }
 
-import { Box, MenuItem, Skeleton, TextField, Typography } from '@mui/material';
+import { Box, Chip, MenuItem, Skeleton, TextField, Typography } from '@mui/material';
 import { useRequest } from 'ahooks';
 import { useMemo, useState } from 'react';
 
+import KindRollup from './KindRollup';
 import { getView } from './opportunitiesApi';
-import { formatUsd, matchesFilters, runLine, totalsOf, WHEN_LABELS } from './opportunityLogic.mjs';
+import { formatUsd, kindsOf, matchesFilters, runLine, totalsOf, WHEN_LABELS } from './opportunityLogic.mjs';
 import { fieldSx, Note, SMALL } from './opportunityParts';
 import OpportunityTable from './OpportunityTable';
 
@@ -104,11 +105,13 @@ const STAGE_FILTERS = [
 
 const ProgramReviewView = ({ prices, onOpen, selectedId, version }) => {
     const { data, error } = useRequest(() => getView('program_review'), { refreshDeps: [version] });
-    const [filters, setFilters] = useState({ search: '', owner: '', stage: '' });
+    const [filters, setFilters] = useState({ search: '', owner: '', stage: '', kind: '' });
     const rows = useMemo(() => data?.rows || [], [data]);
     const totals = useMemo(() => totalsOf(rows, prices), [rows, prices]);
+    const kinds = useMemo(() => kindsOf(rows, prices), [rows, prices]);
     const owners = useMemo(() => [...new Set(rows.map((row) => row.owner))].sort(), [rows]);
     const shown = useMemo(() => rows.filter((row) => matchesFilters(row, filters)), [rows, filters]);
+    const selectedKind = kinds.flatMap((group) => [group, ...group.lines]).find((k) => k.key === filters.kind);
 
     if (error) return <Note severity='error'>Could not load the opportunities: {error.message}</Note>;
     if (!data) return <Skeleton variant='rectangular' height={240} animation='wave' />;
@@ -163,7 +166,17 @@ const ProgramReviewView = ({ prices, onOpen, selectedId, version }) => {
                 </Note>
             )}
 
-            <Box sx={{ display: 'flex', gap: 4, flexWrap: 'wrap', mt: 6, mb: 4 }}>
+            {kinds.length > 0 && (
+                <Box sx={{ mt: 6 }}>
+                    <KindRollup
+                        kinds={kinds}
+                        selected={filters.kind}
+                        onSelect={(kind) => setFilters({ ...filters, kind })}
+                    />
+                </Box>
+            )}
+
+            <Box sx={{ display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center', mt: 6, mb: 4 }}>
                 <TextField
                     size='small'
                     placeholder='Search cluster, owner or finding'
@@ -199,6 +212,14 @@ const ProgramReviewView = ({ prices, onOpen, selectedId, version }) => {
                         </MenuItem>
                     ))}
                 </TextField>
+                {selectedKind && (
+                    <Chip
+                        size='small'
+                        label={`Kind: ${selectedKind.label}`}
+                        onDelete={() => setFilters({ ...filters, kind: '' })}
+                        sx={{ fontSize: 12, fontWeight: 500 }}
+                    />
+                )}
             </Box>
             <OpportunityTable
                 rows={shown}

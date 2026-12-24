@@ -435,5 +435,56 @@
     "blocked_by": [],
     "unlocks": [],
     "why_wrong": "the finding belongs to another team than the evidence says"
+  },
+  {
+    "why_wrong": "the cost category named is 1% of the CPU in the profile, under the 2% a finding needs",
+    "id": "g2-feed-api",
+    "group": "G2",
+    "rules": [
+      "G2.2",
+      "G2.7"
+    ],
+    "rule_status": "draft",
+    "classified_by": "G1.1",
+    "owner": "home-feed-team",
+    "clusters": [
+      "feed-api"
+    ],
+    "category": "compression",
+    "finding": "feed-api is 38% of the home request, and 21% of its CPU is JSON encoding of the response.",
+    "ask": "Fix response encoding first; hosts can come out once p99 holds at a higher CPU target.",
+    "when": "after_latency_fix",
+    "size": {
+      "kind": "counted",
+      "usd_per_year": 1312000,
+      "basis": "54.7% of hosts freed at 75% p95 CPU"
+    },
+    "confidence": "measured",
+    "evidence": [
+      {
+        "kind": "trace",
+        "what": "share of the home request path",
+        "value": "38%",
+        "n": 412
+      },
+      {
+        "kind": "profile",
+        "what": "CPU in response encoding",
+        "value": "21%",
+        "env": "prod"
+      },
+      {
+        "kind": "utilization",
+        "what": "average and p95 CPU over 7 days",
+        "value": "22% / 34%"
+      }
+    ],
+    "not_measured": [
+      "p99 at 50% CPU."
+    ],
+    "blocked_by": [
+      "g3-feed-api-feature-store"
+    ],
+    "unlocks": []
   }
 ]

@@ -152,6 +152,11 @@ class ServingAnalyzer(Analyzer):
         elif not any(self.index.group_of(r) == self.group for r in finding["rules"]):
             problems.append(f"rules: none of them belongs to {self.group}")
 
+        category = finding.get("category")
+        if category is not None and category not in self.index.cost_categories:
+            known = ", ".join(sorted(self.index.cost_categories))
+            problems.append(f"category: {category} is not a cost category in the rule index ({known})")
+
         if finding.get("when") not in self.allowed_when:
             allowed = ", ".join(str(w) if w else "null" for w in self.allowed_when)
             problems.append(f"when: {self.group} allows {allowed}")
@@ -290,6 +295,8 @@ class LatencyFirst(ServingAnalyzer):
         check.recomputed["group"] = group
         if group != "G2":
             problems.append(f"group: the evidence puts {name} in {group or 'no group'}, not G2")
+        if "G2.2" in finding["rules"]:
+            self._check_cost_category(finding, name, cluster, check)
         # Only a scale-down ask may come before the latency fixes.
         if finding.get("when") == "after_check" and "G2.5" not in finding["rules"]:
             problems.append("when: after_check is for a scale-down threshold ask only")
@@ -297,6 +304,21 @@ class LatencyFirst(ServingAnalyzer):
             share = self._check_headroom(finding, cluster.get("utilization") or {}, check)
             if share is not None and share <= 0:
                 problems.append(f"size: {name} runs over target, so nothing can be counted until the fixes land")
+
+    def _check_cost_category(self, finding: Dict[str, Any], name: str, cluster: Dict[str, Any], check: Check) -> None:
+        """G2.2 says which cost category the CPU goes to, and the profile in the evidence has to show it."""
+        category = finding.get("category")
+        if category is None:
+            check.problems.append("category: a finding from G2.2 names the cost category it is about")
+            return
+        share = ((cluster.get("profile") or {}).get("cpu_by_category_pct") or {}).get(category)
+        floor = self.index.threshold("G2.2", "min_category_cpu_pct")
+        if not contract.is_number(share):
+            check.problems.append(f"G2.2: the profile of {name} in the evidence has no CPU share for {category}")
+            return
+        check.recomputed["category_cpu_pct"] = share
+        if share < floor:
+            check.problems.append(f"G2.2: {category} is {share}% of the CPU of {name}, under {floor}%")
 
 
 class DownstreamCalls(ServingAnalyzer):

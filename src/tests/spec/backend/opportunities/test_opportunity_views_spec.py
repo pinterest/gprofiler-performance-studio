@@ -51,6 +51,31 @@ def test_program_review_keeps_vetted_and_draft_dollars_apart_and_adds_only_count
     assert (after["vetted"]["usd_per_year"], after["draft"]["usd_per_year"]) == (900_000, 1_760_000)
 
 
+def test_each_row_says_what_kind_of_opportunity_it_is_so_kinds_can_be_added_up_across_services(book, clock):
+    pipeline = make_pipeline(book, clock)
+    pipeline.ingest_run(run_payload(), "analyzer")
+
+    kinds = {row["id"]: row["kind"] for row in views.program_review(book)["rows"]}
+
+    # feed-api cites G2.2 and G2.7 and names serde: it counts under the rule it rests on, and its category.
+    assert kinds["g2-feed-api"] == {
+        "group": "G2",
+        "rule": "G2.2",
+        "rule_title": "CPU by cost category",
+        "category": "serde",
+        "category_title": "Serialization",
+    }
+    # kv-cache cites G1.1, G1.4 and G1.6: one kind, the first rule of its own group.
+    assert kinds["g1-kv-cache"] == {
+        "group": "G1",
+        "rule": "G1.1",
+        "rule_title": "Off the path",
+        "category": None,
+        "category_title": None,
+    }
+    assert (kinds["g1-notif-worker"]["rule"], kinds["g2-search-root"]["rule"]) == ("G1.2", "G2.1")
+
+
 def test_a_leaders_choice_puts_an_opportunity_at_the_top_of_the_experts_queue(book, clock):
     pipeline = make_pipeline(book, clock)
     pipeline.ingest_run(run_payload(), "analyzer")

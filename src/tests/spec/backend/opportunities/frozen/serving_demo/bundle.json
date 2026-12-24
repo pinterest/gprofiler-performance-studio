@@ -21,7 +21,13 @@
       "profile": {
         "status": "ok",
         "type": "cpu",
-        "env": "prod"
+        "env": "prod",
+        "cpu_by_category_pct": {
+          "serde": 21,
+          "rpc_framework": 6,
+          "gc": 4,
+          "compression": 1
+        }
       },
       "utilization": {
         "cpu_avg_pct": 22,

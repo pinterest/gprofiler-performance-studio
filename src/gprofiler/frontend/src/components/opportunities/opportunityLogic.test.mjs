@@ -16,6 +16,7 @@ import {
     eventText,
     impliedHourlyPrice,
     instanceTypesOf,
+    kindsOf,
     matchesFilters,
     reprice,
     runLine,
@@ -62,6 +63,25 @@ const KV_CACHE = row('g1-kv-cache', 'draft', 'gated', 'upper_bound', 576000, {
 });
 const DECLINED = row('g2-search-root', 'closed', 'declined', 'counted', 208000, {});
 const DEMO = [NOTIF, FEED_API, RANKER, KV_CACHE, FEATURE_STORE, DECLINED];
+
+// The same rows with what kind of opportunity each is, as the backend sends it.
+const kind = (group, rule, ruleTitle, category = null, categoryTitle = null) => ({
+    group,
+    rule,
+    rule_title: ruleTitle,
+    category,
+    category_title: categoryTitle,
+});
+const HOTTER = { group_title: 'Can run hotter' };
+const LATENCY = { group_title: 'Latency first' };
+const DEMO_KINDS = [
+    { ...NOTIF, ...HOTTER, kind: kind('G1', 'G1.2', 'Waiting on an outside party') },
+    { ...FEED_API, ...LATENCY, kind: kind('G2', 'G2.2', 'CPU by cost category', 'serde', 'Serialization') },
+    { ...RANKER, ...HOTTER, kind: kind('G1', 'G1.1', 'Off the path') },
+    { ...KV_CACHE, ...HOTTER, kind: kind('G1', 'G1.1', 'Off the path') },
+    { ...FEATURE_STORE, group_title: 'Downstream calls', kind: kind('G3', 'G3.1', 'Serial rounds of the same call') },
+    { ...DECLINED, ...LATENCY, kind: kind('G2', 'G2.1', 'Where latency breaks under load') },
+];
 
 describe('reprice', () => {
     it('moves a saving in proportion to what the cluster costs at the reader price', () => {
@@ -161,6 +181,80 @@ describe('totalsOf', () => {
         assert.equal(totals.done.repriced, 1);
         assert.equal(totals.vetted.usd, 1312000);
         assert.equal(totals.vetted.repriced, 0);
+    });
+});
+
+describe('kindsOf', () => {
+    it('adds dollars by kind of opportunity across services, each stage on its own', () => {
+        const kinds = kindsOf(DEMO_KINDS);
+        assert.deepEqual(
+            kinds.map((k) => k.label),
+            ['Can run hotter', 'Latency first', 'Downstream calls']
+        );
+        // Can run hotter: ranker fixed $900,000, notif-worker draft $240,000, kv-cache an upper bound (not added).
+        const { lines, ...hotter } = kinds[0];
+        assert.deepEqual(hotter, {
+            key: 'G1',
+            label: 'Can run hotter',
+            services: 3,
+            count: 3,
+            notAdded: 1,
+            draft: 240000,
+            vetted: 0,
+            done: 900000,
+        });
+        // Under it, the rule each finding rests on, largest first: off the path is ranker and kv-cache.
+        assert.deepEqual(lines, [
+            {
+                key: 'G1|G1.1|',
+                label: 'Off the path',
+                services: 2,
+                count: 2,
+                notAdded: 1,
+                draft: 0,
+                vetted: 0,
+                done: 900000,
+            },
+            {
+                key: 'G1|G1.2|',
+                label: 'Waiting on an outside party',
+                services: 1,
+                count: 1,
+                notAdded: 0,
+                draft: 240000,
+                vetted: 0,
+                done: 0,
+            },
+        ]);
+    });
+
+    it('names the cost category next to the rule, and leaves closed rows out', () => {
+        const latency = kindsOf(DEMO_KINDS)[1];
+        // feed-api vetted $1,312,000 under serde; the declined search-root finding ($208,000) is in no kind.
+        assert.deepEqual(latency.lines, [
+            {
+                key: 'G2|G2.2|serde',
+                label: 'CPU by cost category · Serialization',
+                services: 1,
+                count: 1,
+                notAdded: 0,
+                draft: 0,
+                vetted: 1312000,
+                done: 0,
+            },
+        ]);
+        assert.equal(latency.vetted, 1312000);
+    });
+
+    it('adds up to the totals of each stage, with the reader prices too', () => {
+        const prices = { 'm7g.2xlarge': 0.5 }; // ranker becomes $657,000 (see reprice)
+        const kinds = kindsOf(DEMO_KINDS, prices);
+        const totals = totalsOf(DEMO_KINDS, prices);
+        ['draft', 'vetted', 'done'].forEach((stage) => {
+            const sum = kinds.reduce((usd, k) => usd + k[stage], 0);
+            assert.equal(sum, totals[stage].usd, stage);
+        });
+        assert.equal(kinds[0].done, 657000);
     });
 });
 
@@ -315,6 +409,13 @@ describe('matchesFilters', () => {
         assert.equal(matchesFilters(RANKER, { search: 'g1-ranker finding' }), true);
         assert.equal(matchesFilters(RANKER, { search: 'feed' }), false);
         assert.equal(matchesFilters(RANKER, {}), true);
+    });
+
+    it('narrows to a kind of opportunity: a whole group, or one line under it', () => {
+        const shown = (kind) => DEMO_KINDS.filter((r) => matchesFilters(r, { kind })).map((r) => r.id);
+        assert.deepEqual(shown('G1'), ['g1-notif-worker', 'g1-ranker', 'g1-kv-cache']);
+        assert.deepEqual(shown('G1|G1.1|'), ['g1-ranker', 'g1-kv-cache']);
+        assert.deepEqual(shown('G2|G2.2|serde'), ['g2-feed-api']);
     });
 
     it('narrows by owner and by stage', () => {

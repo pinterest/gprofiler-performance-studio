@@ -15,6 +15,15 @@
   "thresholds": {
     "min_traces_per_surface": 30
   },
+  "cost_categories": {
+    "serde": "Serialization",
+    "rpc_framework": "RPC framework",
+    "compression": "Compression",
+    "gc": "Garbage collection",
+    "allocation": "Memory allocation",
+    "crypto": "TLS and crypto",
+    "logging_metrics": "Logging and metrics"
+  },
   "rules": {
     "G1.1": {"title": "Off the path", "thresholds": {"max_path_share_pct": 5}},
     "G1.2": {"title": "Waiting on an outside party", "thresholds": {"min_outside_wait_pct": 80}},

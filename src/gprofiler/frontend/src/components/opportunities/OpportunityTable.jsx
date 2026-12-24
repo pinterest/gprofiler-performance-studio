@@ -18,7 +18,7 @@
 
 import { Box, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
 
-import { formatPercent, WHEN_LABELS } from './opportunityLogic.mjs';
+import { formatPercent, kindLabel, WHEN_LABELS } from './opportunityLogic.mjs';
 import { Empty, MONO, PriorityChip, SizeText, SMALL, StageChip, StatusText, TicketLink } from './opportunityParts';
 
 const HEAD = { fontSize: 12, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', py: 3 };
@@ -66,7 +66,17 @@ const COLUMN = {
         head: 'Owner',
         cell: (row) => <Typography sx={{ ...SMALL, whiteSpace: 'nowrap' }}>{row.owner}</Typography>,
     },
-    kind: { head: 'Kind', cell: (row) => <Typography sx={SMALL}>{row.group_title}</Typography> },
+    kind: {
+        head: 'Kind',
+        cell: (row) => (
+            <Box sx={{ maxWidth: 200 }}>
+                <Typography sx={SMALL}>{row.group_title}</Typography>
+                {row.kind?.rule_title && (
+                    <Typography sx={{ ...SMALL, color: 'text.secondary' }}>{kindLabel(row)}</Typography>
+                )}
+            </Box>
+        ),
+    },
     size: { head: 'Size', cell: (row, prices) => <SizeText row={row} prices={prices} /> },
     when: {
         head: 'Hosts can come out',

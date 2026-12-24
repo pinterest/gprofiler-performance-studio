@@ -54,6 +54,30 @@ def test_correct_findings_pass_with_the_group_and_dollars_worked_out_by_hand(boo
     assert rows["g3-feed-api-feature-store"]["check_result"]["recomputed"]["max_ms_off_path"] == 49
 
 
+@pytest.mark.parametrize(
+    "category, reason",
+    [
+        (None, "names the cost category"),
+        ("vibes", "not a cost category in the rule index"),
+        ("allocation", "no CPU share for allocation"),  # a known category the profile says nothing about
+    ],
+)
+def test_a_cost_category_finding_passes_only_with_a_category_the_profile_shows(category, reason, book, clock):
+    pipeline = make_pipeline(book, clock)
+
+    # The profile of feed-api in the evidence: serde 21% of CPU, rpc_framework 6, gc 4, compression 1.
+    pipeline.ingest_run(run_payload(), "analyzer")
+    right = book.get("g2-feed-api")
+    assert right["status"] == ledger.CHECKED
+    assert right["check_result"]["recomputed"]["category_cpu_pct"] == 21
+
+    others = [f for f in frozen("result.json")["opportunities"] if f["id"] != "g2-feed-api"]
+    pipeline.ingest_run(run_payload(others + [finding("g2-feed-api", category=category)]), "analyzer")
+    row = book.get("g2-feed-api")
+    assert row["status"] == ledger.CHECK_FAILED
+    assert any(reason in problem for problem in row["check_result"]["problems"])
+
+
 @pytest.mark.parametrize("wrong", frozen("wrong_findings.json"), ids=lambda w: w["why_wrong"])
 def test_a_wrong_finding_is_dropped_before_anyone_sees_it(wrong, book, clock):
     pipeline = make_pipeline(book, clock)

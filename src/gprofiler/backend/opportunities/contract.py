@@ -32,6 +32,9 @@ from typing import Any, Dict, List, TypeGuard
 # Ids end up in URLs and in ticket text.
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$")
 
+# A cost category: what CPU is spent on, whatever the service (serde, compression, ...).
+CATEGORY_PATTERN = re.compile(r"^[a-z][a-z0-9_]{0,49}$")
+
 # How sure the analyzer is of its own claim; the weakest label among the claims in a finding.
 CLAIM_LABELS = ("measured", "inferred", "hypothesis")
 
@@ -98,6 +101,19 @@ def bundle_problems(bundle: Any) -> List[str]:
         for section in ("utilization", "autoscaler", "profile", "load_test"):
             if cluster.get(section) is not None and not isinstance(cluster[section], dict):
                 problems.append(f"{where}.{section}: must be null or an object")
+        shares = (
+            (cluster.get("profile") or {}).get("cpu_by_category_pct")
+            if isinstance(cluster.get("profile"), dict)
+            else None
+        )
+        if shares is not None and not (
+            isinstance(shares, dict)
+            and all(
+                isinstance(k, str) and CATEGORY_PATTERN.match(k) and is_number(v) and 0 <= v <= 100
+                for k, v in shares.items()
+            )
+        ):
+            problems.append(f"{where}.profile.cpu_by_category_pct: must be null or a share of CPU per cost category")
         utilization = cluster.get("utilization") or {}
         if isinstance(utilization, dict):
             for field in ("cpu_avg_pct", "cpu_p95_pct", "mem_p95_pct", "disk_p95_pct", "hosts", "usd_per_year"):
@@ -137,6 +153,9 @@ def finding_problems(finding: Any) -> List[str]:
             problems.append(f"{field}: required, {MAX_TEXT} characters at most")
     if finding.get("when") is not None and not _text(finding["when"], 50):
         problems.append("when: must be null or a timing bucket")
+    category = finding.get("category")
+    if category is not None and not (isinstance(category, str) and CATEGORY_PATTERN.match(category)):
+        problems.append("category: must be null or the name of a cost category")
     if finding.get("confidence") not in CLAIM_LABELS:
         problems.append(f"confidence: must be one of {', '.join(CLAIM_LABELS)}")
     problems += _size_problems(finding.get("size"))

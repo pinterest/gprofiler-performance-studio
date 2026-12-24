@@ -54,13 +54,23 @@ instructions, and the ticket workflow escapes it.
 
 | Tab | For | Shows |
 | --- | --- | --- |
-| Program review | efficiency leaders | Vetted, draft and fixed dollars, never added together, and every opportunity. Leaders mark one *pursue* or *later*. |
+| Program review | efficiency leaders | Vetted, draft and fixed dollars, never added together; the same dollars by kind of opportunity across services; and every opportunity. Leaders mark one *pursue* or *later*. |
 | Vetting queue | efficiency experts | Findings waiting for a verdict, a sample of the ones that went straight to a ticket, and what was dropped before review. Experts accept, or reject with a reason. |
 | My services | service owners | One owner's opportunities and their tickets. An owner can decline a ticketed one, with a reason. |
 | Rules | experts | The record of each rule: check failures, verifier verdicts, expert verdicts, tickets, predicted and realized dollars. |
 
 A row opens the evidence behind it: the finding, the ask, the size and its basis, the verifier's
 note, the clusters, the calls and the history.
+
+### Kinds of opportunity
+
+Program review adds the dollars up by kind, across services. An opportunity counts under one kind:
+the first rule it cites from its own group, so the kinds of a stage add up to that stage's total.
+
+A finding that rests on G2.2 (CPU by cost category) also names a cost category, such as `serde` or
+`rpc_framework`, and gets its own line per category. The names are in `cost_categories` in the rule
+index. The recompute check passes such a finding only when the profile in the evidence file
+(`profile.cpu_by_category_pct`) shows that category at `min_category_cpu_pct` or more.
 
 ### Your own instance prices
 

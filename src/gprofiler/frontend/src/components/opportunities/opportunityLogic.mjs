@@ -211,11 +211,75 @@ export const totalsOf = (rows, prices = {}) => {
     return out;
 };
 
+/* ------------------------------------------------------------------ kinds, across services */
+
+/** What kind of opportunity a row is: its group, the rule it rests on and, when it names one, its cost category. */
+export const kindKeyOf = (row) => [row.kind?.group || '', row.kind?.rule || '', row.kind?.category || ''].join('|');
+
+export const kindLabel = (row) =>
+    [row.kind?.rule_title, row.kind?.category_title].filter(Boolean).join(' · ') || row.group_title || 'Other';
+
+const newKind = (key, label) => ({
+    key,
+    label,
+    services: new Set(),
+    count: 0,
+    notAdded: 0,
+    draft: 0,
+    vetted: 0,
+    done: 0,
+});
+
+const addToKind = (kind, row, size) => {
+    kind.services.add(row.clusters?.[0] || row.id);
+    kind.count += 1;
+    if (size.added) kind[row.stage] += size.usd;
+    else kind.notAdded += 1;
+};
+
+const closeKind = ({ services, ...kind }) => ({ ...kind, services: services.size });
+
+const largestFirst = (a, b) =>
+    b.vetted + b.draft + b.done - (a.vetted + a.draft + a.done) || a.label.localeCompare(b.label);
+
+/**
+ * Dollars by kind of opportunity, across services: one entry per group, with a line under it for
+ * each rule (and cost category) its findings rest on. A row counts under one kind, and dollars are
+ * added the way the totals are (counted sizes only; draft, vetted and fixed each on their own), so
+ * the lines of a stage add up to that stage's total.
+ */
+export const kindsOf = (rows, prices = {}) => {
+    const groups = new Map();
+    rows.forEach((row) => {
+        if (!TOTAL_STAGES.includes(row.stage)) return;
+        const groupKey = row.kind?.group || '';
+        if (!groups.has(groupKey)) {
+            groups.set(groupKey, { ...newKind(groupKey, row.group_title || 'Other'), lines: new Map() });
+        }
+        const group = groups.get(groupKey);
+        const lineKey = kindKeyOf(row);
+        if (!group.lines.has(lineKey)) group.lines.set(lineKey, newKind(lineKey, kindLabel(row)));
+        const size = sizeOf(row, prices);
+        addToKind(group, row, size);
+        addToKind(group.lines.get(lineKey), row, size);
+    });
+    return [...groups.values()]
+        .map(({ lines, ...group }) => ({
+            ...closeKind(group),
+            lines: [...lines.values()].map(closeKind).sort(largestFirst),
+        }))
+        .sort((a, b) => a.key.localeCompare(b.key));
+};
+
 /* ------------------------------------------------------------------ reading and acting */
 
-export const matchesFilters = (row, { search = '', owner = '', stage = '' } = {}) => {
+// A kind filter is a group ('G2') or one line under it ('G2|G2.2|serde').
+const matchesKind = (row, kind) => (kind.includes('|') ? kindKeyOf(row) === kind : (row.kind?.group || '') === kind);
+
+export const matchesFilters = (row, { search = '', owner = '', stage = '', kind = '' } = {}) => {
     if (owner && row.owner !== owner) return false;
     if (stage && row.stage !== stage) return false;
+    if (kind && !matchesKind(row, kind)) return false;
     const needle = search.trim().toLowerCase();
     if (!needle) return true;
     return [row.id, row.owner, row.group_title, row.finding?.finding, row.finding?.ask, ...(row.clusters || [])].some(

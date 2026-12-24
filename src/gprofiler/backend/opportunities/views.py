@@ -79,6 +79,26 @@ def _json(value: Any) -> Any:
     return value
 
 
+def kind(row: Dict[str, Any]) -> Dict[str, Any]:
+    """What kind of opportunity this is, the same for every service: the rule it rests on, and its cost category.
+
+    A finding lists every rule that contributed. The one it rests on is the first that belongs to its
+    own group, so each finding counts under one kind and the kinds can be added up.
+    """
+    analyzer = analyzers.by_name(row["analyzer"])
+    group = row["group_name"]
+    rule = next((r for r in row["rules"] if r.split(".", 1)[0] == group), None)
+    category = (row.get("finding") or {}).get("category")
+    index = analyzer.index if analyzer else None
+    return {
+        "group": group,
+        "rule": rule,
+        "rule_title": ((index.rules.get(rule) or {}).get("title") if index and rule else None),
+        "category": category,
+        "category_title": (index.cost_categories.get(category) if index and category else None),
+    }
+
+
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     """A ledger row as the API returns it."""
     out = _json(row)
@@ -88,6 +108,7 @@ def public(row: Dict[str, Any]) -> Dict[str, Any]:
     out["id"] = row["opportunity_id"]
     out["stage"] = STAGE[row["status"]]
     out["group_title"] = analyzer.title if analyzer else row["group_name"]
+    out["kind"] = kind(row)
     if expert.get("verdict") == ledger.ACCEPTED:
         out["vetted_by"] = "expert"
     elif gate.get("route") == "ticket" and STAGE[row["status"]] in (VETTED, DONE):
