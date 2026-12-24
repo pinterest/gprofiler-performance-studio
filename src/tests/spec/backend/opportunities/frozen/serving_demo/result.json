@@ -1,0 +1,369 @@
+{
+  "run": {
+    "skill": "efficiency-opportunity-serving",
+    "version": "0.1.0"
+  },
+  "opportunities": [
+    {
+      "id": "g1-ranker",
+      "group": "G1",
+      "rules": [
+        "G1.1",
+        "G1.6"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.1",
+      "owner": "ranking-team",
+      "clusters": [
+        "ranker"
+      ],
+      "finding": "ranker takes 3% of the home request and runs at 18% average CPU with 250 hosts.",
+      "ask": "Raise the autoscaler CPU target in steps of 5 to 10 percent and watch p99 at each step.",
+      "when": "now",
+      "size": {
+        "kind": "counted",
+        "usd_per_year": 900000,
+        "basis": "60% of hosts freed at 75% p95 CPU"
+      },
+      "confidence": "measured",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "share of the home request path",
+          "value": "3%",
+          "n": 412
+        },
+        {
+          "kind": "utilization",
+          "what": "average and p95 CPU over 7 days",
+          "value": "18% / 30%"
+        },
+        {
+          "kind": "autoscaler",
+          "what": "CPU target",
+          "value": "25%"
+        }
+      ],
+      "not_measured": [
+        "No load test past the current CPU target."
+      ],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g1-notif-worker",
+      "group": "G1",
+      "rules": [
+        "G1.2",
+        "G1.6"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.2",
+      "owner": "notifications-team",
+      "clusters": [
+        "notif-worker"
+      ],
+      "finding": "notif-worker spends 91% of its span waiting on an outside push provider, at 30% average CPU.",
+      "ask": "Run hotter: lower the host count in steps of 5 to 10 percent while the provider wait stays the limit.",
+      "when": "now",
+      "size": {
+        "kind": "counted",
+        "usd_per_year": 240000,
+        "basis": "40% of hosts freed at 75% p95 CPU"
+      },
+      "confidence": "inferred",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "share of span time waiting outside",
+          "value": "91%",
+          "n": 198
+        },
+        {
+          "kind": "utilization",
+          "what": "average and p95 CPU over 7 days",
+          "value": "30% / 45%"
+        },
+        {
+          "kind": "profile",
+          "what": "CPU in the provider client",
+          "value": "4%",
+          "env": "canary"
+        }
+      ],
+      "not_measured": [
+        "The profile is from canary; prod has none."
+      ],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g1-kv-cache",
+      "group": "G1",
+      "rules": [
+        "G1.1",
+        "G1.4",
+        "G1.6"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.1",
+      "owner": "storage-team",
+      "clusters": [
+        "kv-cache"
+      ],
+      "finding": "kv-cache is 1% of the request path at 12% average CPU, and every host holds a shard.",
+      "ask": "Check whether replicas can be removed per shard before any host count changes.",
+      "when": "after_check",
+      "size": {
+        "kind": "upper_bound",
+        "usd_per_year": 576000,
+        "basis": "72% by CPU, if replicas could go"
+      },
+      "confidence": "inferred",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "share of the home request path",
+          "value": "1%",
+          "n": 412
+        },
+        {
+          "kind": "utilization",
+          "what": "average and p95 CPU over 7 days",
+          "value": "12% / 21%"
+        }
+      ],
+      "not_measured": [
+        "Replica count per shard."
+      ],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g2-feed-api",
+      "group": "G2",
+      "rules": [
+        "G2.2",
+        "G2.7"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.1",
+      "owner": "home-feed-team",
+      "clusters": [
+        "feed-api"
+      ],
+      "finding": "feed-api is 38% of the home request, and 21% of its CPU is JSON encoding of the response.",
+      "ask": "Fix response encoding first; hosts can come out once p99 holds at a higher CPU target.",
+      "when": "after_latency_fix",
+      "size": {
+        "kind": "counted",
+        "usd_per_year": 1312000,
+        "basis": "54.7% of hosts freed at 75% p95 CPU"
+      },
+      "confidence": "measured",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "share of the home request path",
+          "value": "38%",
+          "n": 412
+        },
+        {
+          "kind": "profile",
+          "what": "CPU in response encoding",
+          "value": "21%",
+          "env": "prod"
+        },
+        {
+          "kind": "utilization",
+          "what": "average and p95 CPU over 7 days",
+          "value": "22% / 34%"
+        }
+      ],
+      "not_measured": [
+        "p99 at 50% CPU."
+      ],
+      "blocked_by": [
+        "g3-feed-api-feature-store"
+      ],
+      "unlocks": []
+    },
+    {
+      "id": "g2-search-root",
+      "group": "G2",
+      "rules": [
+        "G2.1",
+        "G2.7"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.1",
+      "owner": "search-team",
+      "clusters": [
+        "search-root"
+      ],
+      "finding": "search-root is 44% of the search request and p95 CPU is already 62%.",
+      "ask": "Find where latency breaks under load before moving the CPU target.",
+      "when": "after_latency_fix",
+      "size": {
+        "kind": "counted",
+        "usd_per_year": 208000,
+        "basis": "17.3% of hosts freed at 75% p95 CPU"
+      },
+      "confidence": "inferred",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "share of the search request path",
+          "value": "44%",
+          "n": 305
+        },
+        {
+          "kind": "utilization",
+          "what": "average and p95 CPU over 7 days",
+          "value": "40% / 62%"
+        }
+      ],
+      "not_measured": [
+        "Load test."
+      ],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g3-feed-api-feature-store",
+      "group": "G3",
+      "rules": [
+        "G3.1"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G3.1",
+      "owner": "home-feed-team",
+      "clusters": [
+        "feed-api",
+        "feature-store"
+      ],
+      "finding": "feed-api calls feature-store in 6 serial rounds, 61 ms in all, 14% of the home request.",
+      "ask": "Merge the rounds into one batched call.",
+      "when": null,
+      "size": {
+        "kind": "time",
+        "usd_per_year": null,
+        "ms_off_path": 45,
+        "basis": "61 ms in 6 rounds, longest 12 ms"
+      },
+      "confidence": "inferred",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "serial rounds from feed-api to feature-store",
+          "value": "6 rounds, 61 ms",
+          "n": 412
+        }
+      ],
+      "not_measured": [
+        "Whether later rounds depend on earlier results."
+      ],
+      "blocked_by": [],
+      "unlocks": [
+        "g2-feed-api"
+      ]
+    },
+    {
+      "id": "g4-scorer-gpu-memory",
+      "group": "G4",
+      "rules": [
+        "G4.2",
+        "G4.5"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G4.1",
+      "owner": "ml-platform-team",
+      "clusters": [
+        "scorer-gpu"
+      ],
+      "finding": "scorer-gpu runs at 15% average CPU, and memory at 88% holds the hosts: each keeps a model shard.",
+      "ask": "Measure memory per shard before sizing anything.",
+      "when": null,
+      "size": {
+        "kind": "not_counted",
+        "usd_per_year": 3000000,
+        "by_cpu_alone_usd_per_year": 2040000,
+        "basis": "cost of the cluster a year, for scale"
+      },
+      "confidence": "hypothesis",
+      "evidence": [
+        {
+          "kind": "utilization",
+          "what": "average CPU and p95 memory over 7 days",
+          "value": "15% / 88%"
+        }
+      ],
+      "not_measured": [
+        "Memory per shard."
+      ],
+      "blocked_by": [
+        "g4-scorer-gpu-tracing"
+      ],
+      "unlocks": []
+    },
+    {
+      "id": "g4-scorer-gpu-tracing",
+      "group": "G4",
+      "rules": [
+        "G4.1"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G4.1",
+      "owner": "ml-platform-team",
+      "clusters": [
+        "scorer-gpu"
+      ],
+      "finding": "scorer-gpu is seen only through its callers' spans, so its own time cannot be split.",
+      "ask": "Add server spans to scorer-gpu.",
+      "when": null,
+      "size": {
+        "kind": "not_sized",
+        "usd_per_year": null,
+        "basis": "tracing work, no saving of its own"
+      },
+      "confidence": "measured",
+      "evidence": [
+        {
+          "kind": "trace",
+          "what": "spans from scorer-gpu itself",
+          "value": "0",
+          "n": 412
+        }
+      ],
+      "not_measured": [],
+      "blocked_by": [],
+      "unlocks": [
+        "g4-scorer-gpu-memory"
+      ]
+    }
+  ],
+  "notes": [
+    "account-api is absent from the traces, so it is not classified."
+  ],
+  "coverage": {
+    "clusters": 7,
+    "classified": 6,
+    "not_classified": [
+      "account-api"
+    ]
+  },
+  "totals": {
+    "G1": {
+      "now": 1140000,
+      "after_check": 0,
+      "after_code_fix": 0
+    },
+    "G2": {
+      "after_latency_fix": 1520000
+    },
+    "not_counted": {
+      "G4_fleet_cost": 3000000,
+      "G4_by_cpu_alone": 2040000
+    }
+  }
+}

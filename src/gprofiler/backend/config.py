@@ -71,3 +71,32 @@ TRACE_REPORTS_S3_PREFIX = os.getenv("TRACE_REPORTS_S3_PREFIX", "trace_reports").
 # Caps concurrent requests per worker; requests beyond GPROFILER_POSTGRES_POOL_SIZE
 # wait for a pooled DB connection. 0 keeps the framework default.
 WEBAPP_THREAD_POOL_SIZE = int(os.getenv("GPROFILER_WEBAPP_THREAD_POOL_SIZE", 0))
+
+# Efficiency opportunities (docs/EFFICIENCY_OPPORTUNITIES.md).
+# The policy file experts own: how far each rule may go, and who may vet and prioritize. Unset uses the
+# one shipped with the backend, which keeps every rule at expert review.
+OPPORTUNITY_POLICY_PATH = os.getenv("OPPORTUNITY_POLICY_PATH", "")
+# A request header that a proxy in front of the backend sets to the signed-in user. When set, people are
+# named by it. When unset, the backend has no way to know who is asking and takes the name sent with
+# each action as it is; the experts and leaders lists in the policy file then stop mistakes, not misuse.
+OPPORTUNITY_USER_HEADER = os.getenv("OPPORTUNITY_USER_HEADER", "")
+# Shared secret for the stations that write for agents and schedulers (runs, verifier verdicts, advance,
+# ticket sync), sent as X-Opportunity-Station-Token. Unset leaves those calls open, like the rest of the API.
+OPPORTUNITY_STATION_TOKEN = os.getenv("OPPORTUNITY_STATION_TOKEN", "")
+# Where the opportunity pages are reached, for the link from a ticket back to the evidence.
+OPPORTUNITY_UI_BASE_URL = os.getenv("OPPORTUNITY_UI_BASE_URL", "")
+# Ticket workflow. Without a base URL and a token no tickets are filed; accepted opportunities wait.
+OPPORTUNITY_JIRA_BASE_URL = os.getenv("OPPORTUNITY_JIRA_BASE_URL", "")
+OPPORTUNITY_JIRA_TOKEN = os.getenv("OPPORTUNITY_JIRA_TOKEN", "")
+OPPORTUNITY_JIRA_USER = os.getenv("OPPORTUNITY_JIRA_USER", "")  # set for basic auth; unset sends a bearer token
+OPPORTUNITY_JIRA_ISSUE_TYPE = os.getenv("OPPORTUNITY_JIRA_ISSUE_TYPE", "Task")
+# Which project gets an owner's tickets: a JSON object of owner -> project key, and a project for everyone
+# else. The project never comes from a finding or an evidence file.
+OPPORTUNITY_TICKET_PROJECTS = os.getenv("OPPORTUNITY_TICKET_PROJECTS", "{}")
+OPPORTUNITY_TICKET_DEFAULT_PROJECT = os.getenv("OPPORTUNITY_TICKET_DEFAULT_PROJECT", "")
+# Closing a ticket with one of these resolutions is the owner declining the opportunity.
+OPPORTUNITY_DECLINED_RESOLUTIONS = [
+    r.strip()
+    for r in os.getenv("OPPORTUNITY_DECLINED_RESOLUTIONS", "Won't Do,Won't Fix,Declined").split(",")
+    if r.strip()
+]

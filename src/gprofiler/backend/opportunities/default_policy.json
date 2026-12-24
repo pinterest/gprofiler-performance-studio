@@ -1,0 +1,14 @@
+{
+  "default_level": "L0",
+  "rules": {},
+  "min_confidence_for_ticket": 0.8,
+  "l1": {
+    "min_verdicts": 10,
+    "min_accept_rate": 0.9,
+    "expert_sample_pct": 20
+  },
+  "reraise_size_change_pct": 25,
+  "weekly_ticket_cap_per_owner": 5,
+  "experts": [],
+  "leaders": []
+}

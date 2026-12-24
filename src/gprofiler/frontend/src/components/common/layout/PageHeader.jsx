@@ -42,7 +42,9 @@ const PageHeader = ({ title, leftElement, rightElement }) => {
             </Flexbox>
 
             <Icon name={ICONS_NAMES.Diamond} color={COLORS.ORANGE_PAECH} size={8} vertical />
-            <Typography variant='h6'>{title}</Typography>
+            <Typography variant='h6' sx={{ whiteSpace: 'nowrap' }}>
+                {title}
+            </Typography>
             {(leftElement || rightElement) && (
                 <Flexbox alignItems='center' justifyContent='space-between' spacing={2} width='100%'>
                     {leftElement}

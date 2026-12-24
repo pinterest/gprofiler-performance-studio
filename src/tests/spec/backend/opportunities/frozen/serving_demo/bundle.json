@@ -1,0 +1,236 @@
+{
+  "description": "Synthetic evidence for a made-up serving stack. No real service, cluster or cost appears here.",
+  "windows": {
+    "traces": "2026-12-14/2026-12-20",
+    "utilization": "2026-12-14/2026-12-20",
+    "profiles": "2026-12-17"
+  },
+  "surfaces": [
+    "home",
+    "search"
+  ],
+  "clusters": {
+    "feed-api": {
+      "owner": "home-feed-team",
+      "traced": "server_spans",
+      "path_share_pct": {
+        "home": 38,
+        "search": 2
+      },
+      "outside_wait_pct": 35,
+      "profile": {
+        "status": "ok",
+        "type": "cpu",
+        "env": "prod"
+      },
+      "utilization": {
+        "cpu_avg_pct": 22,
+        "cpu_p95_pct": 34,
+        "mem_p95_pct": 40,
+        "disk_p95_pct": 10,
+        "hosts": 400,
+        "usd_per_year": 2400000,
+        "instance_types": [
+          "c7g.4xlarge"
+        ]
+      },
+      "autoscaler": {
+        "min": 360,
+        "max": 400,
+        "target_cpu_pct": 30
+      },
+      "load_test": null
+    },
+    "ranker": {
+      "owner": "ranking-team",
+      "traced": "server_spans",
+      "path_share_pct": {
+        "home": 3,
+        "search": 1
+      },
+      "outside_wait_pct": 10,
+      "profile": {
+        "status": "ok",
+        "type": "cpu",
+        "env": "prod"
+      },
+      "utilization": {
+        "cpu_avg_pct": 18,
+        "cpu_p95_pct": 30,
+        "mem_p95_pct": 55,
+        "disk_p95_pct": 12,
+        "hosts": 250,
+        "usd_per_year": 1500000,
+        "instance_types": [
+          "m7g.2xlarge"
+        ]
+      },
+      "autoscaler": {
+        "min": 240,
+        "max": 250,
+        "target_cpu_pct": 25
+      },
+      "load_test": null
+    },
+    "notif-worker": {
+      "owner": "notifications-team",
+      "traced": "server_spans",
+      "path_share_pct": {
+        "home": 12,
+        "search": null
+      },
+      "outside_wait_pct": 91,
+      "profile": {
+        "status": "ok",
+        "type": "cpu",
+        "env": "canary"
+      },
+      "utilization": {
+        "cpu_avg_pct": 30,
+        "cpu_p95_pct": 45,
+        "mem_p95_pct": 35,
+        "disk_p95_pct": 8,
+        "hosts": 100,
+        "usd_per_year": 600000,
+        "instance_types": [
+          "c7g.2xlarge"
+        ]
+      },
+      "autoscaler": null,
+      "load_test": null
+    },
+    "kv-cache": {
+      "owner": "storage-team",
+      "traced": "server_spans",
+      "path_share_pct": {
+        "home": 1,
+        "search": 1
+      },
+      "outside_wait_pct": 0,
+      "profile": {
+        "status": "ok",
+        "type": "cpu",
+        "env": "prod"
+      },
+      "utilization": {
+        "cpu_avg_pct": 12,
+        "cpu_p95_pct": 21,
+        "mem_p95_pct": 70,
+        "disk_p95_pct": 30,
+        "hosts": 80,
+        "usd_per_year": 800000,
+        "instance_types": [
+          "r7g.4xlarge"
+        ],
+        "holds_shard": true
+      },
+      "autoscaler": null,
+      "load_test": null
+    },
+    "scorer-gpu": {
+      "owner": "ml-platform-team",
+      "traced": "client_spans_only",
+      "path_share_pct": null,
+      "outside_wait_pct": null,
+      "profile": {
+        "status": "missing",
+        "type": null,
+        "env": null
+      },
+      "utilization": {
+        "cpu_avg_pct": 15,
+        "cpu_p95_pct": 24,
+        "mem_p95_pct": 88,
+        "disk_p95_pct": 20,
+        "hosts": 120,
+        "usd_per_year": 3000000,
+        "instance_types": [
+          "g5.4xlarge"
+        ],
+        "holds_shard": true
+      },
+      "autoscaler": null,
+      "load_test": null
+    },
+    "search-root": {
+      "owner": "search-team",
+      "traced": "server_spans",
+      "tier_role": "fan_out_root",
+      "path_share_pct": {
+        "home": null,
+        "search": 44
+      },
+      "outside_wait_pct": 20,
+      "profile": {
+        "status": "ok",
+        "type": "cpu",
+        "env": "prod"
+      },
+      "utilization": {
+        "cpu_avg_pct": 40,
+        "cpu_p95_pct": 62,
+        "mem_p95_pct": 50,
+        "disk_p95_pct": 10,
+        "hosts": 200,
+        "usd_per_year": 1200000,
+        "instance_types": [
+          "c7gn.4xlarge"
+        ]
+      },
+      "autoscaler": {
+        "min": 180,
+        "max": 220,
+        "target_cpu_pct": 45
+      },
+      "load_test": null
+    },
+    "account-api": {
+      "owner": "account-team",
+      "traced": "absent",
+      "path_share_pct": null,
+      "outside_wait_pct": null,
+      "profile": null,
+      "utilization": {
+        "cpu_avg_pct": 20,
+        "cpu_p95_pct": 33,
+        "mem_p95_pct": 45,
+        "disk_p95_pct": 10,
+        "hosts": 60,
+        "usd_per_year": 360000,
+        "instance_types": [
+          "c7g.2xlarge"
+        ]
+      },
+      "autoscaler": null,
+      "load_test": null
+    }
+  },
+  "calls": [
+    {
+      "caller": "feed-api",
+      "callee": "feature-store",
+      "rounds": 6,
+      "parallel_per_round": 4,
+      "path_share_pct": 14,
+      "client_ms": 9,
+      "server_ms": 6,
+      "group_ms": 61,
+      "longest_round_ms": 12,
+      "gates_fan_out": true,
+      "storage_read": false
+    },
+    {
+      "caller": "feed-api",
+      "callee": "ranker",
+      "rounds": 1,
+      "parallel_per_round": 1,
+      "path_share_pct": 3,
+      "client_ms": 14,
+      "server_ms": 12,
+      "group_ms": 14,
+      "longest_round_ms": 14,
+      "gates_fan_out": false,
+      "storage_read": false
+    }
+  ]
+}

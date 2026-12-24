@@ -18,6 +18,7 @@
 
 import ProfilingStatusPage from '../components/console/ProfilingStatusPage';
 import InstallationPage from '../components/installation/InstallationPage';
+import OpportunitiesPage from '../components/opportunities/OpportunitiesPage';
 import OverviewPage from '../components/overview/OverviewPage';
 import TraceReportsPage from '../components/traceReports/TraceReportsPage';
 import WelcomePage from '../components/welcome/WelcomePage';
@@ -29,4 +30,5 @@ export const ROUTES = [
     { path: PAGES.installation.to, exact: false, component: <InstallationPage /> },
     { path: PAGES.profiling.to, exact: false, component: <ProfilingStatusPage /> },
     { path: PAGES.traceReports.to, exact: false, component: <TraceReportsPage /> },
+    { path: PAGES.opportunities.to, exact: false, component: <OpportunitiesPage /> },
 ];

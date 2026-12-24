@@ -37,6 +37,11 @@ export const PAGES = {
         label: 'Trace Profiles',
         to: '/traces',
     },
+    opportunities: {
+        key: 'opportunities',
+        label: 'Efficiency Opportunities',
+        to: '/opportunities',
+    },
     installation: {
         key: 'installation',
         label: 'Install Service',

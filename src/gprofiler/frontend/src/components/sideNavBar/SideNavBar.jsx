@@ -70,6 +70,13 @@ let navigationItems = [
         icon: <Icon name={ICONS_NAMES.Time} color={COLORS.SILVER_GREY} />,
         selectedIcon: <Icon name={ICONS_NAMES.Time} color={COLORS.PRIMARY_BLUE} />,
     },
+    {
+        key: PAGES.opportunities.key,
+        label: PAGES.opportunities.label,
+        to: PAGES.opportunities.to,
+        icon: <Icon name={ICONS_NAMES.Rocket} color={COLORS.SILVER_GREY} />,
+        selectedIcon: <Icon name={ICONS_NAMES.Rocket} color={COLORS.WHITE} />,
+    },
 ];
 
 const SideNavBar = ({ onSidebarToggle, isCollapsed }) => {

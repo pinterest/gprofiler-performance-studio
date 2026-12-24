@@ -38,6 +38,7 @@ export const DATA_URLS = {
     GET_PERFSPECT_REPORT_DOWNLOAD: `${API_PREFIX}/perfspect/download_report`,
     GET_TRACE_REPORTS: `${API_PREFIX}/trace_reports`,
     GET_TRACE_REPORT_HTML: `${API_PREFIX}/trace_reports/html`,
+    OPPORTUNITIES: `${API_PREFIX}/opportunities`,
     GET_INSTANCE_TYPE: `${API_PREFIX}/metrics/instance_type_count`,
     GET_GRAPH_METRICS: `${API_PREFIX}/metrics/graph`,
     GET_FUCNTION_CPU_GRAPH: `${API_PREFIX}/metrics/function_cpu`,

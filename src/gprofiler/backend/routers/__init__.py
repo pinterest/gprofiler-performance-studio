@@ -22,6 +22,7 @@ from backend.routers import (
     installations_routes,
     metrics_routes,
     minesweeper_routes,
+    opportunities_routes,
     overview_routes,
     perfspect_routes,
     profiles_routes,
@@ -44,3 +45,4 @@ router.include_router(overview_routes.router, prefix="/overview", tags=["overvie
 router.include_router(minesweeper_routes.router, prefix="/snapshots", tags=["snapshots"])
 router.include_router(perfspect_routes.router, prefix="/perfspect", tags=["perfspect"])
 router.include_router(trace_reports_routes.router, prefix="/trace_reports", tags=["trace_reports"])
+router.include_router(opportunities_routes.router, prefix="/opportunities", tags=["opportunities"])
