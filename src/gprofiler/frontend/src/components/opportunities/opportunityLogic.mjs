@@ -231,15 +231,15 @@ export const conclusionLine = (row) => {
     const all = (row.factors || []).length;
     if (row.conclusion === 'does_not_apply') {
         const blocking = blockingFactorsOf(row).length;
-        return `${blocking} of ${all} ${
-            all === 1 ? 'factor' : 'factors'
-        } rules it out, so the rule does not apply here.`;
+        return `${blocking} of ${all} ${all === 1 ? 'factor' : 'factors'} ${
+            blocking === 1 ? 'rules' : 'rule'
+        } it out, so the rule does not apply here.`;
     }
     if (row.conclusion === 'not_concluded') {
         const open = openFactorsOf(row).length;
-        return `${open} of ${all} ${
-            all === 1 ? 'factor' : 'factors'
-        } not checked: the evidence does not answer it, so nothing is concluded and no size is counted.`;
+        return `${open} of ${all} ${all === 1 ? 'factor' : 'factors'} not checked: the evidence does not answer ${
+            open === 1 ? 'it' : 'them'
+        }, so nothing is concluded and no size is counted.`;
     }
     if (!all) return 'Its rules name no other factor to check.';
     return `${all === 1 ? 'The one factor' : `All ${all} factors`} of its rules ${

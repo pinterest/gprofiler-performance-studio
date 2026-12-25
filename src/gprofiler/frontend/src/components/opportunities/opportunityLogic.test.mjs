@@ -255,6 +255,17 @@ describe('findings that are not opportunities', () => {
             '1 of 2 factors not checked: the evidence does not answer it, so nothing is concluded and no size is counted.'
         );
         assert.equal(conclusionLine(SPOOL_RULED_OUT), '1 of 2 factors rules it out, so the rule does not apply here.');
+        // More than one: the sentence agrees with the count.
+        const both = (state) => ({
+            ...SPOOL_RULED_OUT,
+            conclusion: state === 'blocks' ? 'does_not_apply' : 'not_concluded',
+            factors: SPOOL_RULED_OUT.factors.map((f) => ({ ...f, state })),
+        });
+        assert.equal(conclusionLine(both('blocks')), '2 of 2 factors rule it out, so the rule does not apply here.');
+        assert.equal(
+            conclusionLine(both('not_checked')),
+            '2 of 2 factors not checked: the evidence does not answer them, so nothing is concluded and no size is counted.'
+        );
         assert.equal(
             conclusionLine({ conclusion: 'applies', factors: [MEMORY, MEMORY] }),
             'All 2 factors of its rules are clear, so the rule applies.'
