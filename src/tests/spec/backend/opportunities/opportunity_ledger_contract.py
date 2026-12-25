@@ -148,6 +148,19 @@ def rows_are_listed_by_status_and_owner(book: ledger.Ledger, wait: Wait) -> None
     assert book.list([], owner=owner) == []
 
 
+def a_row_can_hold_every_status_the_stations_use(book: ledger.Ledger, wait: Wait) -> None:
+    run_id = _run(book)
+    opportunity_id = _row(book, run_id)["opportunity_id"]
+
+    # The database keeps its own list of statuses. A status the code has and the database lacks fails here.
+    for status in ledger.STATUSES:
+        assert book.update(opportunity_id, {"status": status}), status
+        read = book.get(opportunity_id)
+        assert read is not None and read["status"] == status
+
+    assert {ledger.NOT_CONCLUDED, ledger.DOES_NOT_APPLY} <= set(ledger.STATUSES)
+
+
 def events_are_found_by_kind_run_and_time_oldest_first(book: ledger.Ledger, wait: Wait) -> None:
     first_run, second_run = _run(book), _run(book)
     opportunity_id = _row(book, first_run)["opportunity_id"]
@@ -206,6 +219,7 @@ CASES = [
     a_write_that_expects_another_run_changes_nothing,
     only_ledger_fields_can_be_written,
     rows_are_listed_by_status_and_owner,
+    a_row_can_hold_every_status_the_stations_use,
     events_are_found_by_kind_run_and_time_oldest_first,
     runs_are_listed_newest_first_without_their_evidence,
     a_lease_has_one_holder_until_it_is_released_or_runs_out,

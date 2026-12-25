@@ -48,7 +48,12 @@ _COUNTER_OF_EVENT = {
     ledger.EV_OUTCOME: "measured",
 }
 SCORED_EVENTS = tuple(_COUNTER_OF_EVENT)
-_COUNTERS = tuple(dict.fromkeys(_COUNTER_OF_EVENT.values())) + ("predicted_usd_per_year", "realized_usd_per_year")
+# Of the findings that passed the check: what their factors added up to.
+_COUNTERS = (
+    tuple(dict.fromkeys(_COUNTER_OF_EVENT.values()))
+    + contract.CONCLUSIONS
+    + ("predicted_usd_per_year", "realized_usd_per_year")
+)
 
 
 def _empty() -> Dict[str, int]:
@@ -67,6 +72,8 @@ def rule_records(events: Iterable[Dict[str, Any]]) -> Dict[RuleKey, Dict[str, in
         for rule_id in detail.get("rules") or []:
             record = records.setdefault((family, rule_id), _empty())
             record[counter] += 1
+            if event["event"] == ledger.EV_CHECKED and detail.get("conclusion") in contract.CONCLUSIONS:
+                record[detail["conclusion"]] += 1
             # Savings are compared only where a dollar figure was predicted and one was measured.
             if event["event"] == ledger.EV_OUTCOME and detail.get("predicted_usd_per_year") is not None:
                 record["predicted_usd_per_year"] += detail["predicted_usd_per_year"]

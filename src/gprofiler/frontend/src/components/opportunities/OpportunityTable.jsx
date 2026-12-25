@@ -18,7 +18,7 @@
 
 import { Box, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, Typography } from '@mui/material';
 
-import { formatPercent, kindLabel, WHEN_LABELS } from './opportunityLogic.mjs';
+import { blockingFactorsOf, formatPercent, kindLabel, openFactorsOf, WHEN_LABELS } from './opportunityLogic.mjs';
 import { Empty, MONO, PriorityChip, SizeText, SMALL, StageChip, StatusText, TicketLink } from './opportunityParts';
 
 const HEAD = { fontSize: 12, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', py: 3 };
@@ -48,11 +48,26 @@ const Verifier = ({ row }) =>
         <Typography sx={{ ...SMALL, color: 'text.secondary' }}>Not verified yet</Typography>
     );
 
+// The factors that hold a finding where it is: each by name, with what the evidence says or lacks.
+const Factors = ({ factors, detail }) => (
+    <Box sx={{ minWidth: 260, maxWidth: 460 }}>
+        {factors.map((factor) => (
+            <Box key={factor.factor} sx={{ mb: 1 }}>
+                <Typography sx={{ ...SMALL, fontWeight: 600 }}>{factor.title}</Typography>
+                <Typography sx={{ ...SMALL, color: 'text.secondary' }}>{factor[detail] || factor.basis}</Typography>
+            </Box>
+        ))}
+    </Box>
+);
+
 // The columns each audience reads. Rows come ranked from the backend and are shown in that order.
+// The two lists of findings that are not opportunities have no size column: they carry no dollars.
 const COLUMNS = {
     review: ['priority', 'finding', 'owner', 'kind', 'size', 'when', 'stage', 'ticket'],
     vetting: ['priority', 'finding', 'owner', 'kind', 'size', 'claim', 'verifier'],
     owner: ['finding', 'ask', 'size', 'when', 'stage', 'ticket'],
+    open: ['finding', 'owner', 'kind', 'waitsOn'],
+    ruledOut: ['finding', 'owner', 'kind', 'ruledOutBy'],
 };
 
 const COLUMN = {
@@ -99,6 +114,14 @@ const COLUMN = {
         ),
     },
     ticket: { head: 'Ticket', cell: (row) => <TicketLink ticket={row.ticket} /> },
+    waitsOn: {
+        head: 'Not checked, and the evidence that would answer it',
+        cell: (row) => <Factors factors={openFactorsOf(row)} detail='answered_by' />,
+    },
+    ruledOutBy: {
+        head: 'Ruled out by',
+        cell: (row) => <Factors factors={blockingFactorsOf(row)} detail='basis' />,
+    },
 };
 
 const OpportunityTable = ({ rows, variant = 'review', prices, onOpen, selectedId, empty }) => {

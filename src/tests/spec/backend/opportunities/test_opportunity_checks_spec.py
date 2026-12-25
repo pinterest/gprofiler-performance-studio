@@ -16,8 +16,8 @@
 """The recompute check against the frozen test set (station 3).
 
 A change to the rule index or to an analyzer's checks is released only if this file passes: every
-correct frozen finding passes the check with the group and dollars worked out by hand, and every
-seeded wrong finding is dropped before a person could see it.
+correct frozen finding passes the check with the group, the dollars and the conclusion worked out by
+hand, and every seeded wrong finding is dropped before a person could see it.
 
     cd src && python -m pytest tests/spec/backend/opportunities -q
 """
@@ -27,15 +27,40 @@ import copy
 import pytest
 from backend.opportunities import ledger, views
 from backend.opportunities.pipeline import Conflict, Invalid
-from opportunity_support import finding, frozen, make_pipeline, resized, run_payload
+from opportunity_support import (
+    DOES_NOT_APPLY,
+    NOT_CONCLUDED,
+    answered,
+    applying,
+    finding,
+    frozen,
+    lands,
+    make_pipeline,
+    resized,
+    run_payload,
+)
 
 # Worked out by hand from bundle.json: cost x (1 - max(cpu_avg / 60, cpu_p95 / 75)).
 BY_HAND = {
     "g1-ranker": ("G1", 900_000),  # 1,500,000 x (1 - 30/75)
     "g1-notif-worker": ("G1", 240_000),  # 600,000 x (1 - 45/75); on the path, but 91% of it waits outside
-    "g1-kv-cache": ("G1", 576_000),  # 800,000 x (1 - 21/75), an upper bound: hosts hold a shard
+    # 800,000 x (1 - 21/75). Hosts hold a shard, so it is what the size would be, and nothing adds it up.
+    "g1-kv-cache": ("G1", 576_000),
     "g2-feed-api": ("G2", 1_312_000),  # 2,400,000 x (1 - 34/75); 38% of the home request
     "g2-search-root": ("G2", 208_000),  # 1,200,000 x (1 - 62/75)
+}
+
+# A cost category's dollars, worked out by hand too: the cluster's cost x the category's share of its CPU.
+# Where the rule does not apply there are no dollars to recompute, only the share.
+CATEGORIES_BY_HAND = {
+    "g2-feed-api-serde": (21, 504_000),  # 21% of 2,400,000
+    "g2-feed-api-rpc_framework": (6, 144_000),
+    "g2-feed-api-gc": (4, 96_000),
+    "g2-feed-api-compression": (3, 72_000),  # what it would be: not concluded
+    "g2-ranker-compression": (8, None),  # the response does not wait on ranker
+    "g2-ranker-serde": (3, None),
+    "g2-notif-worker-logging_metrics": (5, None),  # read off a canary profile
+    "g2-search-root-compression": (5, None),  # 5% of 1,200,000 is $60,000 of CPU; the data costs more to move
 }
 
 
@@ -45,35 +70,56 @@ def test_correct_findings_pass_with_the_group_and_dollars_worked_out_by_hand(boo
     pipeline.ingest_run(run_payload(), "analyzer")
 
     rows = {row["opportunity_id"]: row for row in book.list()}
-    assert {row["status"] for row in rows.values()} == {ledger.CHECKED}
-    assert len(rows) == 8
+    assert len(rows) == 17
+    assert all(row["check_result"]["passed"] for row in rows.values())
+    # Each lands where its factors send it.
+    assert {name for name, row in rows.items() if row["status"] == ledger.NOT_CONCLUDED} == NOT_CONCLUDED
+    assert {name for name, row in rows.items() if row["status"] == ledger.DOES_NOT_APPLY} == DOES_NOT_APPLY
+    assert {name for name, row in rows.items() if row["status"] == ledger.CHECKED} == set(applying())
+    assert len(applying()) == 10
     for opportunity_id, (group, usd) in BY_HAND.items():
         recomputed = rows[opportunity_id]["check_result"]["recomputed"]
         assert (recomputed["group"], recomputed["usd_per_year"]) == (group, usd), opportunity_id
+    for opportunity_id, (cpu_pct, usd) in CATEGORIES_BY_HAND.items():
+        recomputed = rows[opportunity_id]["check_result"]["recomputed"]
+        assert (recomputed["category_cpu_pct"], recomputed.get("usd_per_year")) == (cpu_pct, usd), opportunity_id
     # A time saving is bounded by what merging every round could save: 61 ms in all, longest round 12 ms.
     assert rows["g3-feed-api-feature-store"]["check_result"]["recomputed"]["max_ms_off_path"] == 49
 
 
 @pytest.mark.parametrize(
-    "category, reason",
+    "based_on, changes, reason",
     [
-        (None, "names the cost category"),
-        ("vibes", "not a cost category in the rule index"),
-        ("allocation", "no CPU share for allocation"),  # a known category the profile says nothing about
+        # The headroom of the cluster is not about one category, so it may not cite the rule that is.
+        ("g2-feed-api", {"rules": ["G2.2", "G2.7", "G1.4"], "critical_path": "clear"}, "names the cost category"),
+        (
+            "g2-feed-api-serde",
+            {"id": "g2-feed-api-vibes", "category": "vibes"},
+            "not a cost category in the rule index",
+        ),
+        # A known category the profile says nothing about.
+        (
+            "g2-feed-api-serde",
+            {"id": "g2-feed-api-allocation", "category": "allocation"},
+            "no CPU share for allocation",
+        ),
+        ("g2-feed-api-serde", {"rules": ["G2.1", "G1.4"]}, "rests on G2.2"),
+        # It is never added to a total, so it has no place in a timing bucket either.
+        ("g2-feed-api-serde", {"when": "after_latency_fix"}, "no timing bucket"),
     ],
 )
-def test_a_cost_category_finding_passes_only_with_a_category_the_profile_shows(category, reason, book, clock):
+def test_a_cost_category_finding_passes_only_with_a_category_the_profile_shows(based_on, changes, reason, book, clock):
     pipeline = make_pipeline(book, clock)
 
     # The profile of feed-api in the evidence: serde 21% of CPU, rpc_framework 6, gc 4, compression 1.
     pipeline.ingest_run(run_payload(), "analyzer")
-    right = book.get("g2-feed-api")
-    assert right["status"] == ledger.CHECKED
-    assert right["check_result"]["recomputed"]["category_cpu_pct"] == 21
+    assert book.get("g2-feed-api-serde")["status"] == ledger.CHECKED
 
-    others = [f for f in frozen("result.json")["opportunities"] if f["id"] != "g2-feed-api"]
-    pipeline.ingest_run(run_payload(others + [finding("g2-feed-api", category=category)]), "analyzer")
-    row = book.get("g2-feed-api")
+    states = {name: changes.pop(name) for name in list(changes) if name == "critical_path"}
+    changed = answered(finding(based_on, **changes), **states)
+    others = [f for f in frozen("result.json")["opportunities"] if f["id"] not in (based_on, changed["id"])]
+    pipeline.ingest_run(run_payload(others + [changed]), "analyzer")
+    row = book.get(changed["id"])
     assert row["status"] == ledger.CHECK_FAILED
     assert any(reason in problem for problem in row["check_result"]["problems"])
 
@@ -97,23 +143,32 @@ def test_a_wrong_finding_is_dropped_before_anyone_sees_it(wrong, book, clock):
     with pytest.raises(Conflict):
         pipeline.record_verdict(wrong["id"], row["last_run_id"], ledger.ACCEPTED, None, "expert-a")
     # A wrong finding does not take the right ones down with it.
-    assert all(book.get(f["id"])["status"] == ledger.CHECKED for f in others)
+    assert all(book.get(f["id"])["status"] == lands(f["id"]) for f in others)
 
 
 @pytest.mark.parametrize(
-    "missing, reason",
+    "finding_id, cluster, changed, reason",
     [
-        ({"usd_per_year": None}, "dollars need the cluster's cost"),
-        ({"cpu_p95_pct": None}, "needs average and p95 CPU"),
+        ("g1-ranker", "ranker", {"usd_per_year": None}, "dollars need the cluster's cost"),
+        # Without the CPU numbers the finding's answer on CPU is no longer the evidence's.
+        (
+            "g1-ranker",
+            "ranker",
+            {"cpu_p95_pct": None},
+            "factors.cpu_under_target: says clear, the evidence gives not_ch",
+        ),
+        ("g2-feed-api-serde", "feed-api", {"usd_per_year": None}, "dollars need the cluster's cost"),
+        # Memory holds the hosts, so the CPU a fix removes frees none of them.
+        ("g2-feed-api-serde", "feed-api", {"mem_p95_pct": 95}, "factors.memory: says clear, the evidence gives blocks"),
     ],
 )
-def test_dollars_without_the_evidence_to_recompute_them_do_not_pass(missing, reason, book, clock):
+def test_dollars_the_evidence_cannot_back_do_not_pass(finding_id, cluster, changed, reason, book, clock):
     pipeline = make_pipeline(book, clock)
-    bundle = resized(frozen("bundle.json"), "ranker", **missing)
+    bundle = resized(frozen("bundle.json"), cluster, **changed)
 
-    pipeline.ingest_run(run_payload([finding("g1-ranker")], bundle), "analyzer")
+    pipeline.ingest_run(run_payload([finding(finding_id)], bundle), "analyzer")
 
-    row = book.get("g1-ranker")
+    row = book.get(finding_id)
     assert row["status"] == ledger.CHECK_FAILED
     assert any(reason in problem for problem in row["check_result"]["problems"])
 
@@ -122,7 +177,7 @@ def test_a_finding_that_is_not_well_formed_never_becomes_a_row_and_counts_as_an_
     pipeline = make_pipeline(book, clock)
     no_evidence = finding("g2-search-root", evidence=[])
     twice = finding("g1-ranker")
-    wrong_dollars = finding("g1-kv-cache", size={"kind": "upper_bound", "usd_per_year": 700_000, "basis": "guess"})
+    wrong_dollars = finding("g1-notif-worker", size={"kind": "counted", "usd_per_year": 300_000, "basis": "guess"})
 
     summary = pipeline.ingest_run(
         run_payload([finding("g1-ranker"), twice, no_evidence, "not a finding", wrong_dollars]), "analyzer"

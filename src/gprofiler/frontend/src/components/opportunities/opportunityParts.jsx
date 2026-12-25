@@ -19,7 +19,7 @@
 import { Alert, Box, Chip, Link, Tooltip, Typography } from '@mui/material';
 
 import { COLORS } from '../../theme/colors';
-import { safeHref, sizeOf, STAGE_LABELS, statusLabel } from './opportunityLogic.mjs';
+import { FACTOR_STATE_LABELS, safeHref, sizeOf, STAGE_LABELS, statusLabel } from './opportunityLogic.mjs';
 
 // Outlined inputs have no border in this theme; a tint shows where to type.
 export const fieldSx = { '& .MuiOutlinedInput-root': { backgroundColor: COLORS.INPUT_GREY } };
@@ -36,7 +36,25 @@ const STAGE_CHIP = {
     done: { color: 'primary', variant: 'filled' },
     closed: { color: 'default', variant: 'filled' },
     dropped: { color: 'error', variant: 'outlined' },
+    not_concluded: { color: 'info', variant: 'outlined' },
+    does_not_apply: { color: 'default', variant: 'outlined' },
 };
+
+const FACTOR_CHIP = {
+    clear: { color: 'success', variant: 'outlined' },
+    blocks: { color: 'error', variant: 'filled' },
+    not_checked: { color: 'info', variant: 'filled' },
+};
+
+// One factor's answer. The word carries it; the colour only repeats it.
+export const FactorState = ({ state }) => (
+    <Chip
+        size='small'
+        label={FACTOR_STATE_LABELS[state] || state}
+        sx={{ fontSize: 12, fontWeight: 500 }}
+        {...(FACTOR_CHIP[state] || { color: 'default', variant: 'outlined' })}
+    />
+);
 
 // Draft and vetted are told apart wherever a row or a number shows: a draft has not been through an expert.
 export const StageChip = ({ stage }) => (

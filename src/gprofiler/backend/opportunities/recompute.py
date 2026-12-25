@@ -15,10 +15,13 @@
 #
 """Station 3, the recompute check: no person sees a number that code has not recomputed.
 
-For every finding an analyzer reports, code recomputes the group, the dollars and the totals from
-the evidence file alone, and compares. A mismatch drops the finding and counts as an analyzer
-error. Nothing here calls a model, so the same evidence and the same finding always give the same
-answer.
+For every finding an analyzer reports, code recomputes the group, the answer to every factor of its
+rules, the dollars and the totals from the evidence file alone, and compares. A mismatch drops the
+finding and counts as an analyzer error. Nothing here calls a model, so the same evidence and the
+same finding always give the same answer.
+
+A finding that passes goes where its factors send it: on to the verifier when the rule applies, and
+no further when a factor is not checked yet (not concluded) or blocks the rule (does not apply).
 """
 
 from __future__ import annotations
@@ -111,7 +114,7 @@ def check_totals(family: str, findings: List[Dict[str, Any]], reported: Any) -> 
 
 def run_station(book: ledger.Ledger, policy: Policy, now: datetime) -> Dict[str, int]:
     """Check every proposed row against the evidence file of the run that reported it."""
-    counts = {ledger.CHECKED: 0, ledger.CHECK_FAILED: 0}
+    counts = {ledger.CHECKED: 0, ledger.NOT_CONCLUDED: 0, ledger.DOES_NOT_APPLY: 0, ledger.CHECK_FAILED: 0}
     by_run: Dict[str, List[Dict[str, Any]]] = {}
     for row in book.list([ledger.PROPOSED]):
         by_run.setdefault(row["last_run_id"], []).append(row)
@@ -124,13 +127,15 @@ def run_station(book: ledger.Ledger, policy: Policy, now: datetime) -> Dict[str,
             result = results.get(row["opportunity_id"])
             if result is None:
                 continue
-            status = ledger.CHECKED if result["passed"] else ledger.CHECK_FAILED
-            event = Event(
-                ledger.EV_CHECKED if result["passed"] else ledger.EV_CHECK_FAILED,
-                ACTOR,
-                run_id,
-                {"problems": result["problems"], **ledger.rule_detail(row)},
-            )
+            detail = {"problems": result["problems"], **ledger.rule_detail(row)}
+            if result["passed"]:
+                # The check has made sure the conclusion is what the evidence's answers add up to.
+                conclusion = row["finding"]["conclusion"]
+                status = ledger.AFTER_CHECK[conclusion]
+                event = Event(ledger.EV_CHECKED, ACTOR, run_id, {**detail, "conclusion": conclusion})
+            else:
+                status = ledger.CHECK_FAILED
+                event = Event(ledger.EV_CHECK_FAILED, ACTOR, run_id, detail)
             if book.update(
                 row["opportunity_id"],
                 {"status": status, "check_result": result},

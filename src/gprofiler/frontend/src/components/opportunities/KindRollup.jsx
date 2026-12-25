@@ -24,7 +24,22 @@ import { SMALL } from './opportunityParts';
 const HEAD = { fontSize: 12, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', py: 3 };
 const NUMBER = { ...SMALL, textAlign: 'right', whiteSpace: 'nowrap', py: 3 };
 
-const money = (usd) => (usd ? formatUsd(usd) : '—');
+/** Counted dollars and, in grey, the upper bounds that sit beside them and are in no total. */
+const Money = ({ usd, upTo }) => {
+    if (!usd && !upTo) return '—';
+    return (
+        <>
+            {usd ? formatUsd(usd) : null}
+            {upTo > 0 && (
+                <Box
+                    component='span'
+                    sx={{ display: usd ? 'block' : 'inline', color: 'text.secondary', fontWeight: 400 }}>
+                    up to {formatUsd(upTo)}
+                </Box>
+            )}
+        </>
+    );
+};
 
 const KindRow = ({ kind, group = false, selected, onSelect }) => (
     <TableRow
@@ -45,9 +60,17 @@ const KindRow = ({ kind, group = false, selected, onSelect }) => (
                 </Box>
             )}
         </TableCell>
-        <TableCell sx={{ ...NUMBER, fontWeight: group ? 600 : 400 }}>{money(kind.vetted)}</TableCell>
-        <TableCell sx={{ ...NUMBER, color: 'text.secondary' }}>{money(kind.draft)}</TableCell>
-        <TableCell sx={NUMBER}>{money(kind.done)}</TableCell>
+        <TableCell sx={{ ...NUMBER, fontWeight: group ? 600 : 400 }}>
+            <Money usd={kind.vetted} upTo={kind.upTo.vetted} />
+        </TableCell>
+        <TableCell sx={{ ...NUMBER, color: 'text.secondary' }}>
+            <Money usd={kind.draft} upTo={kind.upTo.draft} />
+        </TableCell>
+        <TableCell sx={NUMBER}>
+            <Money usd={kind.done} upTo={kind.upTo.done} />
+        </TableCell>
+        <TableCell sx={{ ...NUMBER, color: 'text.secondary' }}>{kind.open || '—'}</TableCell>
+        <TableCell sx={{ ...NUMBER, color: 'text.secondary' }}>{kind.ruledOut || '—'}</TableCell>
     </TableRow>
 );
 
@@ -70,6 +93,8 @@ const KindRollup = ({ kinds, selected, onSelect }) => (
                         <TableCell sx={{ ...HEAD, textAlign: 'right' }}>Vetted, a year</TableCell>
                         <TableCell sx={{ ...HEAD, textAlign: 'right' }}>Draft · not vetted</TableCell>
                         <TableCell sx={{ ...HEAD, textAlign: 'right' }}>Fixed</TableCell>
+                        <TableCell sx={{ ...HEAD, textAlign: 'right' }}>Not concluded</TableCell>
+                        <TableCell sx={{ ...HEAD, textAlign: 'right' }}>Does not apply</TableCell>
                     </TableRow>
                 </TableHead>
                 <TableBody>
@@ -84,7 +109,11 @@ const KindRollup = ({ kinds, selected, onSelect }) => (
         </TableContainer>
         <Typography sx={{ ...SMALL, color: 'text.secondary', mt: 2 }}>
             Each opportunity counts under one kind: the rule it rests on and, when the finding names one, its cost
-            category. Columns are not added to each other. Select a line to see the services behind it.
+            category. A figure marked &ldquo;up to&rdquo; is an upper bound, such as all the CPU the services spend in
+            one cost category: it overlaps with the other dollars of the same services and is in no total. Columns are
+            not added to each other. The last two columns count findings of the kind that are not opportunities: the
+            evidence leaves a factor of the rule open, or a factor rules it out. They carry no dollars. Select a line to
+            see the services behind it.
         </Typography>
     </Box>
 );

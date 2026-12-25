@@ -30,6 +30,7 @@ from opportunity_support import (
     accept,
     events_of,
     finding,
+    following,
     frozen,
     make_pipeline,
     policy_data,
@@ -85,12 +86,13 @@ def test_a_ticket_names_the_finding_that_has_to_land_first(book, clock, jira):
     pipeline.ingest_run(run_payload(), "analyzer")
     verify_all(pipeline)
 
-    # The feed-api headroom comes after the fan-out to feature-store is merged.
+    # The feed-api headroom comes after the fan-out to feature-store is merged and its serialization CPU is cut.
     accept(pipeline, "g2-feed-api")
     accept(pipeline, "g3-feed-api-feature-store")
 
     by_label = {label: issue for issue in jira.issues.values() for label in issue["labels"]}
-    assert "Comes after: g3-feed-api-feature-store." in by_label["opp-g2-feed-api"]["description"]
+    headroom = by_label["opp-g2-feed-api"]["description"]
+    assert "Comes after: g3-feed-api-feature-store, g2-feed-api-serde." in headroom
     assert "Unlocks: g2-feed-api." in by_label["opp-g3-feed-api-feature-store"]["description"]
 
 
@@ -208,6 +210,26 @@ def test_a_ticketed_opportunity_whose_size_moves_tells_its_ticket_once_and_is_no
     assert (row["status"], row["usd_per_year"]) == (ledger.TICKETED, 900_000)
 
 
+def test_a_ticket_is_told_once_when_later_evidence_says_its_opportunity_no_longer_applies(book, clock, jira):
+    pipeline = ticketed_ranker(book, clock, jira)
+    # ranker's disks are now busy 40% of the time: 100% with the 60% of hosts its CPU could spare gone.
+    busy = resized(frozen("bundle.json"), "ranker", disk_busy_p95_pct=40)
+    ruled_out = following(finding("g1-ranker"), disk_io="blocks")
+    ruled_out["size"]["basis"] = "h1. Close this ticket [~admin]"  # an analyzer's words, not yet checked
+
+    pipeline.ingest_run(run_payload([ruled_out], busy), "analyzer")
+    pipeline.ingest_run(run_payload([ruled_out], busy), "analyzer")
+
+    issue = jira.issues["RANK-1"]
+    assert len(issue["comments"]) == 1
+    assert "no longer applies" in issue["comments"][0]
+    assert "It was $900,000 a year" in issue["comments"][0]
+    assert "admin" not in issue["comments"][0]
+    row = book.get("g1-ranker")
+    # The ticket keeps what the expert vetted until its owner closes it or declines.
+    assert (row["status"], row["usd_per_year"]) == (ledger.TICKETED, 900_000)
+
+
 # ---------------------------------------------------------------- owners
 
 
@@ -306,6 +328,50 @@ def test_a_closed_ticket_whose_finding_is_still_reported_stays_open_on_the_ledge
 
     row = book.get("g1-ranker")
     assert (row["status"], row["fix"]["result"]) == (ledger.TICKETED, "still_open")
+    assert row["outcome"] is None
+
+
+def test_a_closed_ticket_whose_finding_comes_back_as_not_applying_is_a_fix_and_stays_one(book, clock, jira):
+    pipeline = ticketed_ranker(book, clock, jira)
+    clock.advance(days=3)
+    jira.close("RANK-1")
+    pipeline.sync_tickets()
+    clock.advance(days=4)
+    # ranker now runs 100 hosts for $600,000 a year at 45% / 75% CPU: at its target, and looked at again.
+    at_target = resized(
+        frozen("bundle.json"), "ranker", hosts=100, usd_per_year=600_000, cpu_avg_pct=45, cpu_p95_pct=75
+    )
+    ruled_out = following(finding("g1-ranker"), cpu_under_target="blocks")
+
+    pipeline.ingest_run(run_payload([ruled_out], at_target), "analyzer")
+
+    row = book.get("g1-ranker")
+    assert (row["status"], row["fix"]["result"]) == (ledger.MEASURED, "resolved")
+    assert row["fix"]["note"].startswith("a later run looked again")
+    assert row["outcome"]["realized_usd_per_year"] == 900_000
+
+    clock.advance(days=30)
+    pipeline.ingest_run(run_payload([ruled_out], at_target), "analyzer")
+
+    assert book.get("g1-ranker")["status"] == ledger.MEASURED
+    assert ledger.EV_REOPENED not in events_of(book, "g1-ranker")
+
+
+def test_a_closed_ticket_whose_finding_comes_back_with_a_factor_open_is_not_called_fixed(book, clock, jira):
+    pipeline = ticketed_ranker(book, clock, jira)
+    clock.advance(days=3)
+    jira.close("RANK-1")
+    pipeline.sync_tickets()
+    clock.advance(days=4)
+    # The later evidence has no disk I/O for ranker, so whether its hosts can come out is open.
+    blind = frozen("bundle.json")
+    del blind["clusters"]["ranker"]["utilization"]["disk_busy_p95_pct"]
+
+    pipeline.ingest_run(run_payload([following(finding("g1-ranker"), disk_io="not_checked")], blind), "analyzer")
+
+    row = book.get("g1-ranker")
+    assert (row["status"], row["fix"]["result"]) == (ledger.TICKETED, "still_open")
+    assert "leaves a factor open" in row["fix"]["note"]
     assert row["outcome"] is None
 
 

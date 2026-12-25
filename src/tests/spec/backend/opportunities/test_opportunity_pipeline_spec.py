@@ -25,8 +25,11 @@ from backend.opportunities.pipeline import Conflict, Forbidden, Invalid, NotFoun
 from backend.opportunities.policy import PolicyError
 from opportunity_support import (
     accept,
+    answered,
+    applying,
     events_of,
     finding,
+    following,
     frozen,
     make_pipeline,
     policy_data,
@@ -38,8 +41,8 @@ from opportunity_support import (
 RANKER_RULES = {"G1.1": {"status": "vetted", "vetted_by": "expert-a", "level": "L1"}}
 G1_AT_L1 = {
     "serving-headroom": {
-        "G1.1": {"status": "vetted", "vetted_by": "expert-a", "level": "L1"},
-        "G1.6": {"status": "vetted", "vetted_by": "expert-a", "level": "L1"},
+        rule: {"status": "vetted", "vetted_by": "expert-a", "level": "L1"}
+        for rule in ("G1.1", "G1.4", "G1.6")  # what a cluster off the path rests on: its class and its factors
     }
 }
 
@@ -55,7 +58,16 @@ def cold_clusters(names, owner="team-x", usd=100_000):
             "path_share_pct": {"home": 2},
             "outside_wait_pct": 0,
             "profile": {"status": "ok", "type": "cpu", "env": "prod"},
-            "utilization": {"cpu_avg_pct": 18, "cpu_p95_pct": 30, "hosts": 10, "usd_per_year": usd},
+            "utilization": {
+                "cpu_avg_pct": 18,
+                "cpu_p95_pct": 30,
+                "mem_p95_pct": 55,
+                "disk_p95_pct": 12,
+                "disk_busy_p95_pct": 6,
+                "holds_shard": False,
+                "hosts": 10,
+                "usd_per_year": usd,
+            },
         }
         findings.append(
             finding(
@@ -70,7 +82,7 @@ def cold_clusters(names, owner="team-x", usd=100_000):
 
 
 def build_record(pipeline, accepted, rejected=0):
-    """Give rules G1.1 and G1.6 a history of expert verdicts, the way they would earn it."""
+    """Give rules G1.1, G1.4 and G1.6 a history of expert verdicts, the way they would earn it."""
     names = [f"past-{i}" for i in range(accepted + rejected)]
     bundle, findings = cold_clusters(names, owner="team-past")
     pipeline.ingest_run(run_payload(findings, bundle, scope="history"), "analyzer")
@@ -90,7 +102,7 @@ def test_at_l0_a_supported_finding_waits_for_an_expert_and_gets_a_ticket_only_af
 
     verify_all(pipeline, "supported", 0.99)
 
-    assert {row["status"] for row in book.list()} == {ledger.GATED}
+    assert {row["opportunity_id"] for row in book.list([ledger.GATED])} == set(applying())
     assert jira.issues == {}
 
     accept(pipeline, "g1-ranker")
@@ -219,6 +231,118 @@ def test_nothing_moves_while_the_policy_file_cannot_be_read(book, clock):
     assert book.list() == [] and book.list_runs() == []
 
 
+# ---------------------------------------------------------------- what the factors of a rule add up to
+
+
+@pytest.mark.parametrize(
+    "finding_id, status",
+    [
+        ("g1-kv-cache", ledger.NOT_CONCLUDED),  # nothing says how many of its hosts are spare replicas
+        ("g2-feed-api-compression", ledger.NOT_CONCLUDED),  # nothing says what its data costs to move
+        ("g1-upload-spool", ledger.DOES_NOT_APPLY),  # its disks could not take the load of fewer hosts
+        ("g2-ranker-serde", ledger.DOES_NOT_APPLY),  # the response does not wait on ranker
+        ("g2-search-root-compression", ledger.DOES_NOT_APPLY),  # the data would cost more to move than the CPU
+    ],
+)
+def test_a_finding_whose_rule_is_open_or_does_not_apply_reaches_no_verifier_no_expert_and_no_ticket(
+    finding_id, status, book, clock, jira
+):
+    pipeline = make_pipeline(book, clock, ticket_client=jira)
+    pipeline.ticket_settings = pipeline.ticket_settings._replace(default_project="EFF")
+    run_id = pipeline.ingest_run(run_payload([finding(finding_id, blocked_by=[], unlocks=[])]), "analyzer")["run_id"]
+
+    assert book.get(finding_id)["status"] == status
+    assert views.pending_verification(book, pipeline.load_policy(), limit=10)["pending"] == []
+    with pytest.raises(Conflict, match="not waiting for the verifier"):
+        pipeline.record_verification(finding_id, run_id, "supported", 0.99, "looks right", None, "verifier")
+    with pytest.raises(Conflict, match="not waiting for an expert"):
+        accept(pipeline, finding_id)
+    pipeline.advance()
+
+    row = book.get(finding_id)
+    assert (row["status"], row["usd_per_year"], row["ticket_key"]) == (status, None, None)
+    assert jira.issues == {}
+    assert views.vetting(book)["queue"] == []
+    assert views.my_services(book, None)["rows"] == []
+
+
+def test_evidence_that_answers_the_open_factor_concludes_the_finding_one_way_or_the_other(book, clock):
+    pipeline = make_pipeline(book, clock)
+    pipeline.ingest_run(run_payload([finding("g1-kv-cache")]), "analyzer")
+    assert book.get("g1-kv-cache")["status"] == ledger.NOT_CONCLUDED
+
+    # The deep dive brings back that a quarter of the hosts are replicas the data does not need. CPU alone
+    # would free 72% of a cluster that costs $800,000 a year; the replicas allow a quarter of it.
+    spare = resized(frozen("bundle.json"), "kv-cache", spare_replica_pct=25)
+    applies = answered(finding("g1-kv-cache"), shard="clear")
+    applies.update(when="now", size={"kind": "upper_bound", "usd_per_year": 200_000, "basis": "25% are spare replicas"})
+    pipeline.ingest_run(run_payload([applies], spare), "analyzer")
+
+    row = book.get("g1-kv-cache")
+    assert (row["status"], row["size_kind"], row["usd_per_year"]) == (ledger.CHECKED, "upper_bound", 200_000)
+
+    # Later the data needs every replica again.
+    none_spare = resized(frozen("bundle.json"), "kv-cache", spare_replica_pct=0)
+    pipeline.ingest_run(run_payload([following(finding("g1-kv-cache"), shard="blocks")], none_spare), "analyzer")
+
+    row = book.get("g1-kv-cache")
+    assert (row["status"], row["size_kind"], row["usd_per_year"]) == (ledger.DOES_NOT_APPLY, "not_sized", None)
+
+
+def test_a_finding_cannot_clear_a_factor_the_evidence_leaves_open_or_size_past_what_the_evidence_allows(book, clock):
+    pipeline = make_pipeline(book, clock)
+    waved_through = answered(finding("g1-kv-cache"), shard="clear")
+    waved_through.update(when="now", size={"kind": "upper_bound", "usd_per_year": 576_000, "basis": "72% by CPU"})
+
+    pipeline.ingest_run(run_payload([waved_through]), "analyzer")
+
+    row = book.get("g1-kv-cache")
+    assert row["status"] == ledger.CHECK_FAILED
+    assert "factors.shard: says clear, the evidence gives not_checked" in " ".join(row["check_result"]["problems"])
+
+    # With a quarter of the hosts spare, the factor is clear, and the size is held to that quarter.
+    spare = resized(frozen("bundle.json"), "kv-cache", spare_replica_pct=25)
+    pipeline.ingest_run(run_payload([waved_through], spare), "analyzer")
+
+    row = book.get("g1-kv-cache")
+    assert row["status"] == ledger.CHECK_FAILED
+    assert "the evidence gives $200,000" in " ".join(row["check_result"]["problems"])
+
+
+def test_an_experts_no_stands_when_later_evidence_says_the_rule_does_not_apply(book, clock):
+    pipeline = make_pipeline(book, clock)
+    run_id = pipeline.ingest_run(run_payload([finding("g1-ranker")]), "analyzer")["run_id"]
+    verify_all(pipeline)
+    pipeline.record_verdict("g1-ranker", run_id, ledger.REJECTED, "held for a launch", "expert-a")
+    # ranker's disks are now busy 40% of the time: 100% with the 60% of hosts its CPU could spare gone.
+    busy = resized(frozen("bundle.json"), "ranker", disk_busy_p95_pct=40)
+
+    pipeline.ingest_run(run_payload([following(finding("g1-ranker"), disk_io="blocks")], busy), "analyzer")
+
+    row = book.get("g1-ranker")
+    assert (row["status"], row["usd_per_year"]) == (ledger.REJECTED, 900_000)
+    assert row["expert"]["reason"] == "held for a launch"
+    assert ledger.EV_RERAISED not in events_of(book, "g1-ranker")
+
+
+def test_an_accepted_finding_gets_no_ticket_once_later_evidence_says_the_rule_does_not_apply(book, clock, jira):
+    pipeline = make_pipeline(book, clock, ticket_client=jira)
+    pipeline.ingest_run(run_payload([finding("g1-ranker")]), "analyzer")
+    verify_all(pipeline)
+    jira.down = True  # so it is accepted and still waits for its ticket
+    accept(pipeline, "g1-ranker")
+    assert (book.get("g1-ranker")["status"], jira.issues) == (ledger.ACCEPTED, {})
+    busy = resized(frozen("bundle.json"), "ranker", disk_busy_p95_pct=40)
+
+    pipeline.ingest_run(run_payload([following(finding("g1-ranker"), disk_io="blocks")], busy), "analyzer")
+    jira.down = False
+    clock.advance(minutes=10)
+    pipeline.advance()
+
+    assert book.get("g1-ranker")["status"] == ledger.DOES_NOT_APPLY
+    assert jira.issues == {}
+
+
 # ---------------------------------------------------------------- L1: a rule earns the right to skip the expert
 
 L1_POLICY = policy_data(rules=G1_AT_L1)
@@ -290,7 +414,7 @@ def test_at_l1_a_finding_stays_with_the_expert_if_any_rule_behind_it_is_not_ther
         }
     )
     pipeline = make_pipeline(book, clock, policy=policy)
-    build_record(pipeline, accepted=10)  # G1.1 and G1.6 have a record; G1.2 has none
+    build_record(pipeline, accepted=10)  # G1.1, G1.4 and G1.6 have a record; G1.2 has none
     run_id = pipeline.ingest_run(run_payload([finding("g1-notif-worker")]), "analyzer")["run_id"]
 
     pipeline.record_verification("g1-notif-worker", run_id, "supported", 0.95, "checked", None, "verifier")

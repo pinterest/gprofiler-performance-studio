@@ -39,18 +39,25 @@ from typing import Any, Dict, List, Optional
 import opportunities_cli as cli
 
 FROZEN = Path(__file__).resolve().parents[2] / "src/tests/spec/backend/opportunities/frozen/serving_demo"
+FAMILY = "serving-headroom"
 
-# What the verifier says about each finding: verdict, confidence, note.
+# What the verifier says about each finding whose rule applies: verdict, confidence, note. A finding
+# that is not concluded or does not apply never reaches the verifier.
 VERIFIER = {
     "g1-ranker": ("supported", 0.93, "CPU and cost match the evidence. The profile is prod and from this week."),
     "g1-notif-worker": ("supported", 0.85, "On the request path, and 91% of its time there is spent waiting on calls."),
     "g1-kv-cache": (
         "supported",
         0.6,
-        "The CPU headroom is real, but memory is at 70% p95 and the hosts hold a shard. The size is an upper bound.",
+        "A quarter of its hosts are spare replicas by the owner's count, which nothing else in the evidence confirms.",
     ),
     "g2-feed-api": ("supported", 0.88, "38% of the home request; the headroom holds once the fan-out is merged."),
     "g2-search-root": ("supported", 0.82, "The numbers match. The saving is small next to the cluster cost."),
+    "g2-feed-api-serde": (
+        "supported",
+        0.86,
+        "21% of the CPU is in serialization, in a prod profile. The dollars are a ceiling, not a saving.",
+    ),
     "g3-feed-api-feature-store": ("supported", 0.9, "Six rounds to the same callee, 61 ms in all, longest 12 ms."),
     "g4-scorer-gpu-memory": (
         "refuted",
@@ -80,7 +87,7 @@ def submit(args: argparse.Namespace, bundle: Any, findings: List[Any], result: D
         "POST",
         "/runs",
         {
-            "analyzer": {"family": "serving-headroom", "version": "0.1.0"},
+            "analyzer": {"family": FAMILY, "version": "0.2.0"},
             "scope": "demo",
             "bundle": bundle,
             "result": {**result, "opportunities": findings},
@@ -162,7 +169,12 @@ def main() -> int:
         if finding["id"] in ("g1-feed-api", "g1-account-api")
     ]
 
-    say("1. An analysis run: eight findings that hold and two that do not")
+    concluded = result["coverage"]["conclusions"]
+    say(
+        f"1. An analysis run: {len(correct)} findings that pass the check ({concluded['applies']} apply,"
+        f" {concluded['not_concluded']} are not concluded, {concluded['does_not_apply']} do not apply)"
+        f" and {len(wrong)} that do not pass"
+    )
     submit(args, bundle, correct + wrong, {k: v for k, v in result.items() if k != "totals"})
     verify_pending(args)
 
@@ -177,18 +189,21 @@ def main() -> int:
     cli.call(args, "POST", "/tickets/sync")
     time.sleep(1.5)  # the next run has to be later than the close, to the second
 
-    say("3. The next run: ranker now runs on fewer hosts and is no longer reported")
+    say("3. The next run: ranker now runs on fewer hosts and is no longer reported,")
+    say("   and the deep dive brought back what kv-cache waited on: a quarter of its hosts are spare replicas")
     after = copy.deepcopy(bundle)
     after["clusters"]["ranker"]["utilization"].update(hosts=110, usd_per_year=660000, cpu_avg_pct=41, cpu_p95_pct=68)
     after["clusters"]["ranker"]["autoscaler"].update(min=100, max=120, target_cpu_pct=55)
+    after["clusters"]["kv-cache"]["utilization"]["spare_replica_pct"] = 25
     after["windows"] = {
         "traces": "2026-12-21/2026-12-27",
         "utilization": "2026-12-21/2026-12-27",
         "profiles": "2026-12-24",
     }
-    submit(
-        args, after, [f for f in correct if f["id"] != "g1-ranker"], {k: v for k, v in result.items() if k != "totals"}
-    )
+    # kv-cache's finding on the fuller evidence comes from the rules as code, like any second pass.
+    kv_cache = next(f for f in cli.analyze(after, FAMILY, None, 0, 0)["opportunities"] if f["id"] == "g1-kv-cache")
+    reported = [kv_cache if f["id"] == "g1-kv-cache" else f for f in correct if f["id"] != "g1-ranker"]
+    submit(args, after, reported, {k: v for k, v in result.items() if k not in ("totals", "coverage", "deep_dive")})
     verify_pending(args)
 
     say("4. People decide")

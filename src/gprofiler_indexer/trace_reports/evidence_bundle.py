@@ -35,12 +35,20 @@ backend checks the file when an analyzer submits it with its findings (opportuni
 Span names, service names and frame names are text chosen by the services themselves. They are
 copied into the file as data and are never used as anything else.
 
+The file is built in two passes. The first is the same for every cluster: traces, a profile, the
+cluster facts. An analyzer reads it and picks its candidates, and its result lists under "deep_dive"
+what its rules still need before they can say a rule applies (disk I/O, what a cluster's data costs
+to move, whether a round of calls needs the one before), and for which clusters. The second pass,
+--deep-dive, fetches that and nothing else from the sources under config
+"evidence.deep_dive_sources", for those clusters only, and the analyzer runs again on the fuller file.
+
 docs/EVIDENCE_BUNDLE.md says how to configure and run it, and docs/EVIDENCE_BUNDLE_METHOD.md what
 each number means.
 
 Usage
   python3 evidence_bundle.py --config config.json --out-dir bundles/2026-12-24
   python3 evidence_bundle.py --config config.json --out-dir out --surface home --traces 10 --no-profiles
+  python3 evidence_bundle.py --config config.json --out-dir out --deep-dive out/result.json
 """
 
 from __future__ import annotations
@@ -59,7 +67,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Pattern, Set, 
 
 import trace_flame as tf
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 HOURS_PER_YEAR = 8760
 
 # What the backend accepts as a cluster name and as a cost category (opportunities/contract.py).
@@ -71,7 +79,8 @@ MAX_NAME = 200  # longest caller or callee name the backend accepts
 # Starter patterns for well-known open-source libraries and runtimes, matched against frame names.
 # A frame belongs to the first category that matches, so the order matters where libraries nest
 # (TLS inside an RPC framework is crypto). Config "evidence.cost_categories" replaces a category's
-# patterns or, with null, drops it. The names are the cost categories of the rule index.
+# patterns or, with null, drops it; "evidence.cost_categories_add" puts a deployment's own patterns
+# on top of them. The names are the cost categories of the rule index.
 DEFAULT_COST_CATEGORIES: List[Tuple[str, List[str]]] = [
     (
         "crypto",
@@ -94,10 +103,13 @@ DEFAULT_COST_CATEGORIES: List[Tuple[str, List[str]]] = [
     (
         "serde",
         [
-            r"com/fasterxml/jackson/|com/google/protobuf/|com/google/gson/|org/apache/avro/|org/msgpack/",
+            r"com/fasterxml/jackson/|org/codehaus/jackson/|com/google/protobuf/|com/google/gson/",
+            r"org/apache/avro/|org/msgpack/|com/google/flatbuffers/|org/apache/(fory|fury)/|io/fury/",
+            r"(Fory|Fury)\w*Codec",  # the serializers Fory generates, named after the class they are for
             r"org/apache/thrift/(protocol/|TBase|TSerializer|TDeserializer|TUnion)|com/twitter/scrooge/",
-            r"apache::thrift::protocol|google::protobuf::|simdjson|rapidjson|yyjson",
+            r"apache::thrift::(protocol|py)::|google::protobuf::|simdjson|rapidjson|yyjson",
             r"(^|/)(json|simplejson|ujson|orjson|msgpack|pickle)(/|\.py)|thrift/protocol/|google/protobuf/",
+            r"(^|/)_(json|pickle)\.cpython|(^|\W)encoding/json\.|google\.golang\.org/protobuf/",
         ],
     ),
     (
@@ -136,6 +148,17 @@ DEFAULT_COST_CATEGORIES: List[Tuple[str, List[str]]] = [
     ),
 ]
 
+# Frames that run an event loop, for well-known open-source runtimes. Everything under one is on the
+# loop, where a slow piece of the service's own work holds up every request the loop serves. Config
+# "evidence.event_loop_patterns" replaces the list, and an empty list turns the reading off.
+DEFAULT_EVENT_LOOP_PATTERNS: List[str] = [
+    r"io/netty/channel/(\w+/)?\w*EventLoop\.run",  # Netty, and what is built on it
+    r"(^|\W)(uv_run|uv__io_poll)(\W|$)|node::SpinEventLoop",  # libuv, Node.js
+    r"(^|\W)(run_forever|_run_once) \(.*asyncio/base_events\.py|uvloop/loop\.pyx",
+    r"tornado/ioloop\.py|gevent/hub\.py|twisted/internet/\w*reactor\.py",
+    r"folly::EventBase::loop|(^|\W)event_base_loop(\W|$)|boost::asio::detail::scheduler::run",
+]
+
 # The environment a profile comes from, read off the name of the profiled service. First match wins.
 # A cluster's own profile that matches none is taken as prod. A stand-in that matches none is
 # written as "stand_in": it is not the cluster, and nothing says what traffic it takes.
@@ -147,9 +170,16 @@ DEFAULT_ENV_PATTERNS: List[Tuple[str, str]] = [
 ]
 
 # The sections of a cluster entry that a source can fill. Everything else in an entry comes from traces.
-# "labels" is for what a deployment knows about a cluster and no rule reads: platform, project, tier.
-FACT_SECTIONS = ("utilization", "autoscaler", "load_test", "labels")
+# "tradeoffs" is what a cluster pays for elsewhere to save CPU, or the other way round: compression
+# trades CPU for bytes to move. "labels" is for what a deployment knows about a cluster and no rule
+# reads: platform, project, tier.
+FACT_SECTIONS = ("utilization", "autoscaler", "load_test", "tradeoffs", "labels")
 FACT_FIELDS = ("owner", "tier_role")
+# What a source can say about the calls from one cluster to another: whether a later round needs
+# what an earlier one returned. Traces show the rounds, and not why they are rounds.
+CALL_FACTS = ("rounds_depend",)
+# What a fresh read of a cluster's profile answers in a deep dive, without any source.
+PROFILE_NEEDS = ("event_loop",)
 
 # What a client span with no server span under it can be: a read of a store, a call to an outside
 # party, a call to one of our own clusters that does not trace, or no call at all ("own": some
@@ -246,12 +276,17 @@ class Evidence:
         ]
         self.untraced = [UntracedRule(r) for r in raw.get("untraced_callees") or []]
         self.max_calls = int(raw.get("max_calls", 300))
-        self.categories = compile_categories(raw.get("cost_categories") or {})
+        self.categories = compile_categories(raw.get("cost_categories") or {}, raw.get("cost_categories_add") or {})
+        loops = raw.get("event_loop_patterns", DEFAULT_EVENT_LOOP_PATTERNS) or []
+        self.event_loops = re.compile("|".join(f"(?:{p})" for p in loops)) if loops else None
         self.env_patterns = [
             (env, re.compile(rx)) for env, rx in (raw.get("env_patterns") or dict(DEFAULT_ENV_PATTERNS)).items()
         ]
         self.plugins: List[str] = [self.resolve(p) for p in raw.get("plugins") or []]
         self.sources: List[Dict[str, Any]] = list(raw.get("sources") or [])
+        # The sources of the second pass. Each names under "answers" what it can fetch, in the words
+        # an analyzer's result uses under "deep_dive": disk_io, network, shard, compression_transfer, ...
+        self.deep_dive_sources: List[Dict[str, Any]] = list(raw.get("deep_dive_sources") or [])
         self.profile_source: Dict[str, Any] = dict(raw.get("profile_source") or {"type": "studio_api"})
 
     def resolve(self, path: str) -> str:
@@ -270,17 +305,25 @@ class Evidence:
         return tag
 
 
-def compile_categories(overrides: Dict[str, Any]) -> List[Tuple[str, Pattern[str]]]:
-    """The cost categories in matching order. A category in the config replaces that category's
-    starter patterns; null or an empty list drops the category."""
+def compile_categories(
+    overrides: Dict[str, Any], added: Optional[Dict[str, List[str]]] = None
+) -> List[Tuple[str, Pattern[str]]]:
+    """The cost categories in matching order. A category in ``overrides`` replaces that category's
+    starter patterns; null or an empty list drops the category. ``added`` puts more patterns on a
+    category and replaces none: a deployment's own serialization code, next to the libraries."""
+    added = added or {}
     merged: List[Tuple[str, List[str]]] = [(c, overrides.get(c, p)) for c, p in DEFAULT_COST_CATEGORIES]
     merged += [(c, p) for c, p in overrides.items() if c not in dict(DEFAULT_COST_CATEGORIES)]
+    unknown = sorted(set(added) - {c for c, patterns in merged if patterns})
+    if unknown:
+        raise ValueError(f"evidence.cost_categories_add: there is no category {', '.join(unknown)} to add to")
     out = []
     for category, patterns in merged:
         if not patterns:
             continue
         if not CATEGORY_NAME.match(category):
             raise ValueError(f"evidence.cost_categories: {category!r} is not a usable category name")
+        patterns = list(patterns) + list(added.get(category) or [])
         out.append((category, re.compile("|".join(f"(?:{p})" for p in patterns))))
     return out
 
@@ -298,16 +341,21 @@ class Context:
         self.utilization_start = now - dt.timedelta(days=evidence.utilization_days)
         self.utilization_end = now
         self.log = log
+        # In the second pass: what is being fetched, as {"needs": ..., "clusters": [...], "calls": [[caller, callee]]}.
+        self.deep_dive: Optional[Dict[str, Any]] = None
 
     def alias(self, cluster: str) -> str:
         return self.evidence.alias(cluster)
 
 
 # A source takes the cluster names of the bundle and returns what it knows:
-#   {"clusters": {name: {"owner": ..., "utilization": {...}, "autoscaler": {...}, "load_test": {...}, "labels": {...}}},
+#   {"clusters": {name: {"owner": ..., "utilization": {...}, "autoscaler": {...}, "load_test": {...},
+#                        "tradeoffs": {...}, "labels": {...}}},
+#    "calls": [{"caller": ..., "callee": ..., "rounds_depend": false}],
 #    "rates_usd_per_hour": {instance type: dollars an hour},
 #    "missing": ["what it could not get, in words"]}
 # Every key is optional, and so is every field. A field it does not know is left out or null.
+# In the second pass a source gets only the clusters an analyzer's open findings name.
 Source = Callable[[List[str], Context], Dict[str, Any]]
 
 
@@ -1052,6 +1100,60 @@ def unresolved_pct(tree: Dict[str, Any]) -> float:
     return round(100 * left_out / total, 1) if total > 0 else 0.0
 
 
+def event_loop_shares(
+    tree: Dict[str, Any], loops: Optional[Pattern[str]], is_app: Optional[Callable[[str], bool]]
+) -> Dict[str, Optional[float]]:
+    """How much of the CPU runs on event loops, and how much of that is the service's own work.
+
+    Everything under the first frame that runs an event loop is on the loop. The service's own work
+    there is what runs under the first application frame below it; the rest is the runtime reading,
+    writing and dispatching. Without application patterns (is_app is None) that split cannot be made
+    and the own-work share is null.
+
+    What a source left out of the tree ("unresolved") is counted apart: under a loop frame it can be
+    either, so its share of the loop's samples is written next to the own-work share. Where nothing
+    the source returned is on an event loop and it left samples out, whether there is a loop is not
+    known, and the share is null instead of zero.
+    """
+    total = tree.get("value") or 0
+    if loops is None or total <= 0:
+        return {}
+    known: Dict[str, Tuple[bool, bool]] = {}
+    runs_a_loop = loops.search
+
+    def kind(name: str) -> Tuple[bool, bool]:
+        found = known.get(name)
+        if found is None:
+            found = known[name] = (bool(runs_a_loop(name)), bool(is_app and is_app(name)))
+        return found
+
+    on_loop = own = left_out = left_out_on_loop = 0
+    stack: List[Tuple[Dict[str, Any], bool]] = [(tree, False)]
+    while stack:
+        n, inside = stack.pop()
+        value = n.get("value") or 0
+        if n.get("unresolved"):
+            left_out += value
+            left_out_on_loop += value if inside else 0
+            continue
+        runs_loop, app = kind(n.get("name") or "")
+        if inside and app:
+            own += value  # and everything under it, whatever the source returned of it
+            continue
+        if not inside and runs_loop:
+            inside = True
+            on_loop += value
+        stack.extend((c, inside) for c in n.get("children") or [])
+    if on_loop <= 0:
+        none: Optional[float] = None if left_out > 0 else 0.0
+        return {"event_loop_cpu_pct": none, "event_loop_app_cpu_pct": None, "event_loop_unresolved_pct": None}
+    return {
+        "event_loop_cpu_pct": round(100 * on_loop / total, 1),
+        "event_loop_app_cpu_pct": round(100 * own / on_loop, 1) if is_app else None,
+        "event_loop_unresolved_pct": round(100 * left_out_on_loop / on_loop, 1),
+    }
+
+
 def profile_env(service: str, stands_in: bool, evidence: Evidence) -> str:
     named = next((env for env, rx in evidence.env_patterns if rx.search(service)), None)
     return named or ("stand_in" if stands_in else "prod")
@@ -1087,6 +1189,7 @@ def profile_of(
             none["note"] = f"{service}: {note or outcome}"
             continue
         app_configured = bool(cfg.app_prefixes) or len(cfg.app_patterns) > 1
+        is_app = (lambda name: cfg.match_app(name) is not None) if app_configured else None
         summary = tf.profile_summary(tree, cfg, set(), top=10)
         entry = {
             "status": "ok",
@@ -1098,14 +1201,14 @@ def profile_of(
             "source": "fetched",
             "samples": tree.get("value"),
             "app_cpu_pct": summary["app_pct"] if app_configured else None,
-            "cpu_by_category_pct": cpu_by_category(
-                tree, evidence.categories, (lambda name: cfg.match_app(name) is not None) if app_configured else None
-            ),
+            "cpu_by_category_pct": cpu_by_category(tree, evidence.categories, is_app),
             "category_method": (
                 "nearest category frame, ended by application frames" if app_configured else "category frames only"
             ),
             # Over zero, the source left part of the tree out: every share above is a lower bound by up to this much.
             "unresolved_pct": unresolved_pct(tree),
+            # CPU on event loops, the share of it that is the service's own work, and the share the source left out.
+            **event_loop_shares(tree, evidence.event_loops, is_app),
             "top_self": [{"frame": f["frame"][:300], "pct": f["pct"]} for f in summary["top_self"]],
             "path": None,
         }
@@ -1143,6 +1246,35 @@ def merge_facts(clusters: Dict[str, Dict[str, Any]], facts: Dict[str, Any], labe
                 c[field] = known[field]
 
 
+def merge_call_facts(
+    calls: List[Dict[str, Any]], facts: Dict[str, Any], label: str, only: Optional[Set[Tuple[str, str]]] = None
+) -> int:
+    """Put what a source knows about the calls from one cluster to another into the call entries.
+
+    A fact names the caller and the callee, and an op when it is about one operation only. It is
+    written to the entries traces already gave; a source adds no calls. ``only`` limits it to the
+    pairs that were asked about. Returns how many entries it wrote to.
+    """
+    written = 0
+    known_facts = facts.get("calls")
+    for known in known_facts if isinstance(known_facts, list) else []:
+        if not isinstance(known, dict):
+            continue
+        pair = (known.get("caller"), known.get("callee"))
+        if only is not None and pair not in only:
+            continue
+        stated = {field: known[field] for field in CALL_FACTS if isinstance(known.get(field), bool)}
+        for call in calls if stated else []:
+            if (call.get("caller"), call.get("callee")) != pair:
+                continue
+            if known.get("op") is not None and call.get("op") != known["op"]:
+                continue
+            call.update(stated)
+            call["sources"] = sorted(set(call.get("sources") or []) | {label})
+            written += 1
+    return written
+
+
 def fill_cost(clusters: Dict[str, Dict[str, Any]], rates: Dict[str, float]) -> List[str]:
     """Dollars a year for clusters that have hosts and instance types but no cost: hosts x the rate of
     the mix x the hours of a year. Returns the instance types that have no rate."""
@@ -1164,6 +1296,37 @@ def fill_cost(clusters: Dict[str, Dict[str, Any]], rates: Dict[str, float]) -> L
         u["usd_per_year"] = int(round(u["hosts"] * per_host * HOURS_PER_YEAR))
         u["cost_basis"] = f"{u['hosts']:,} hosts x ${per_host:.4f} an hour x {HOURS_PER_YEAR:,} hours"
     return sorted(unpriced)
+
+
+def read_profiles(
+    names: List[str],
+    clusters: Dict[str, Dict[str, Any]],
+    cfg: tf.Config,
+    evidence: Evidence,
+    registry: Registry,
+    ctx: Context,
+    out_dir: Optional[str],
+    keep: bool = False,
+) -> Tuple[str, str, int]:
+    """Read one profile for each named cluster into its entry.
+
+    Returns the type of the profile source, the window read, and how many of the clusters have no
+    profile after it. With ``keep``, a profile an entry already has stays when the fresh read finds none.
+    """
+    window = (ctx.now - dt.timedelta(hours=evidence.profile_hours), ctx.now)
+    kind = evidence.profile_source.get("type", "studio_api")
+    if kind not in registry.profile_sources:
+        raise ValueError(f"evidence.profile_source: unknown type {kind}")
+    src = registry.profile_sources[kind](evidence.profile_source, ctx)
+    profiled = set(profiled_services(src))
+    with ThreadPoolExecutor(max_workers=cfg.profile_workers) as pool:
+        done = pool.map(lambda n: profile_of(n, src, profiled, cfg, evidence, window, out_dir), names)
+        for name, profile in zip(names, done):
+            had = (clusters[name].get("profile") or {}).get("status") == "ok"
+            if profile["status"] == "ok" or not (keep and had):
+                clusters[name]["profile"] = profile
+    without = sum(1 for n in names if (clusters[n].get("profile") or {}).get("status") != "ok")
+    return kind, f"{tf.iso(window[0])}/{tf.iso(window[1])}", without
 
 
 # --------------------------------------------------------------------------- the bundle
@@ -1255,21 +1418,10 @@ def build(
 
     # Profiles: one per cluster that serves requests.
     if with_profiles and clusters:
-        window = (now - dt.timedelta(hours=evidence.profile_hours), now)
         try:
-            kind = evidence.profile_source.get("type", "studio_api")
-            if kind not in registry.profile_sources:
-                raise ValueError(f"evidence.profile_source: unknown type {kind}")
-            src = registry.profile_sources[kind](evidence.profile_source, ctx)
-            profiled = set(profiled_services(src))
             wanted = [n for n, c in clusters.items() if c["traced"] != "client_spans_only"]
-            with ThreadPoolExecutor(max_workers=cfg.profile_workers) as pool:
-                done = pool.map(lambda n: profile_of(n, src, profiled, cfg, evidence, window, out_dir), wanted)
-                for name, profile in zip(wanted, done):
-                    clusters[name]["profile"] = profile
-            windows["profiles"] = f"{tf.iso(window[0])}/{tf.iso(window[1])}"
+            kind, windows["profiles"], without = read_profiles(wanted, clusters, cfg, evidence, registry, ctx, out_dir)
             sources["profiles"] = kind
-            without = sum(1 for n in wanted if clusters[n]["profile"]["status"] != "ok")
             if without:
                 missing.append(f"profiles: {without} of {len(wanted)} clusters have no profile in the window")
             log(f"profiles: {len(wanted) - without} of {len(wanted)} clusters")
@@ -1290,6 +1442,7 @@ def build(
                     raise ValueError(f"unknown type {kind!r}")
                 facts = registry.sources[kind](options, ctx)(sorted(clusters), ctx)
                 merge_facts(clusters, facts, label)
+                merge_call_facts(calls, facts, label)
                 rates.update({t: r for t, r in (facts.get("rates_usd_per_hour") or {}).items() if is_number(r)})
                 missing += [f"{label}: {clip_text(m)}" for m in facts.get("missing") or []]
                 used_sources.append(label)
@@ -1344,6 +1497,113 @@ def build(
     }
 
 
+# --------------------------------------------------------------------------- the second pass
+
+
+def deep_dive(
+    bundle: Dict[str, Any],
+    work: List[Any],
+    cfg: tf.Config,
+    evidence: Evidence,
+    registry: Registry,
+    out_dir: Optional[str],
+    with_profiles: bool = True,
+    now: Optional[dt.datetime] = None,
+) -> Dict[str, Any]:
+    """Fetch what an analyzer's open findings wait on, for the clusters they name and no others.
+
+    ``work`` is the ``deep_dive`` list of an analyzer's result: what is needed ("disk_io",
+    "compression_transfer", "call_dependencies", ...) and for which clusters and calls. Each need
+    goes to the sources under config "evidence.deep_dive_sources" that list it in "answers", and a
+    source is asked about those clusters only. What it returns is merged into the bundle like any
+    other cluster fact. A need a fresh profile answers ("event_loop") is read from the profile
+    source as well. The names in the list are text from an analyzer: a name the bundle does not
+    already have is ignored, so the second pass adds facts and never clusters or calls.
+
+    The bundle is changed in place and returned. What was fetched, from which source and for how
+    many clusters, is kept under "deep_dives".
+    """
+    now = now or dt.datetime.now(dt.timezone.utc)
+    ctx = Context(cfg, evidence, now)
+    clusters, calls = bundle.get("clusters") or {}, bundle.get("calls") or []
+    have_calls = {(c.get("caller"), c.get("callee")) for c in calls}
+    fetched: List[Dict[str, Any]] = []
+    missing: List[str] = []
+    for entry in work:
+        if not isinstance(entry, dict) or not isinstance(entry.get("needs"), str):
+            continue
+        needs = entry["needs"][:100]
+        named, wanted_pairs = entry.get("clusters"), entry.get("calls")
+        named = named if isinstance(named, list) else []
+        wanted_pairs = wanted_pairs if isinstance(wanted_pairs, list) else []
+        names = sorted({n for n in named if isinstance(n, str) and n in clusters})
+        pairs = {
+            (p[0], p[1])
+            for p in wanted_pairs
+            if isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) and (p[0], p[1]) in have_calls
+        }
+        if not names:
+            continue
+        record: Dict[str, Any] = {"needs": needs, "clusters": len(names), "sources": []}
+        ctx.deep_dive = {"needs": needs, "clusters": names, "calls": sorted(pairs)}
+        subset = {n: clusters[n] for n in names}
+
+        if needs in PROFILE_NEEDS and with_profiles:
+            try:
+                servers = [n for n in names if clusters[n].get("traced") != "client_spans_only"]
+                kind, _, without = read_profiles(servers, clusters, cfg, evidence, registry, ctx, out_dir, keep=True)
+                record["sources"].append(f"profiles ({kind})")
+                if without:
+                    missing.append(f"{needs}: {without} of {len(servers)} clusters have no profile in the window")
+            except Exception as e:  # noqa: BLE001 -- one need must not stop the others
+                missing.append(f"{needs}: profiles: {type(e).__name__}: {clip_text(e, 300)}")
+
+        for i, options in enumerate(evidence.deep_dive_sources):
+            if needs not in (options.get("answers") or []):
+                continue
+            kind = options.get("type", "")
+            label = options.get("label") or kind
+            try:
+                if kind not in registry.sources:
+                    raise ValueError(f"unknown type {kind!r}")
+                facts = registry.sources[kind](options, ctx)(names, ctx)
+                merge_facts(subset, facts, label)
+                merge_call_facts(calls, facts, label, only=pairs)
+                missing += [f"{label}: {clip_text(m)}" for m in facts.get("missing") or []]
+                record["sources"].append(label)
+            except Exception as e:  # noqa: BLE001 -- one source must not stop the others
+                missing.append(f"evidence.deep_dive_sources[{i}] ({label}): {type(e).__name__}: {clip_text(e, 300)}")
+        if not record["sources"]:
+            missing.append(f"{needs}: nothing is configured that answers it ({len(names)} clusters wait on it)")
+        fetched.append(record)
+        log(f"deep dive: {needs}: {len(names)} clusters, from {', '.join(record['sources']) or 'nothing'}")
+    bundle.setdefault("deep_dives", []).append(
+        {"at": tf.iso(now), "by": f"evidence_bundle {VERSION}", "fetched": fetched, "missing": missing}
+    )
+    return bundle
+
+
+def second_pass(
+    result_path: str, cfg: tf.Config, evidence: Evidence, registry: Registry, out_dir: str, with_profiles: bool
+) -> int:
+    path = os.path.join(out_dir, "bundle.json")
+    with open(path) as f:
+        bundle = json.load(f)
+    with open(result_path) as f:
+        result = json.load(f)
+    work = result.get("deep_dive") if isinstance(result, dict) else None
+    if not isinstance(work, list):
+        log(f"{result_path}: has no 'deep_dive' list; it is the result of an analyzer run on {path}")
+        return 2
+    deep_dive(bundle, work, cfg, evidence, registry, out_dir, with_profiles=with_profiles)
+    with open(path, "w") as f:
+        json.dump(bundle, f, indent=1)
+    for m in bundle["deep_dives"][-1]["missing"]:
+        log(f"  missing  {m}")
+    print(path)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", required=True, help="the trace report config, with an 'evidence' section")
@@ -1352,6 +1612,12 @@ def main() -> int:
     ap.add_argument("--traces", type=int, help="traces per surface, over the config")
     ap.add_argument("--no-profiles", action="store_true")
     ap.add_argument("--no-sources", action="store_true", help="skip utilization, cost, autoscaler and owner sources")
+    ap.add_argument(
+        "--deep-dive",
+        metavar="RESULT",
+        help="the second pass: read bundle.json in --out-dir, fetch what the 'deep_dive' list of this analyzer"
+        " result names, for the clusters it names, and write bundle.json back",
+    )
     args = ap.parse_args()
 
     cfg = tf.Config(args.config)
@@ -1360,6 +1626,8 @@ def main() -> int:
     for plugin in evidence.plugins:
         registry.load_plugin(plugin)
     os.makedirs(args.out_dir, exist_ok=True)
+    if args.deep_dive:
+        return second_pass(args.deep_dive, cfg, evidence, registry, args.out_dir, not args.no_profiles)
     bundle = build(
         cfg,
         evidence,

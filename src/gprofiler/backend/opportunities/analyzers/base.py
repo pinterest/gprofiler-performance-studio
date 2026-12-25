@@ -39,6 +39,9 @@ class RuleIndex:
         self.thresholds: Dict[str, float] = data.get("thresholds", {})
         # What CPU is spent on, whatever the service: the names a finding may put in ``category``.
         self.cost_categories: Dict[str, str] = data.get("cost_categories", {})
+        # What else has to hold before a rule applies: by name, with a title and the evidence that answers it.
+        self.factors: Dict[str, Dict[str, Any]] = data.get("factors", {})
+        self.cost_category_factors: Dict[str, List[str]] = data.get("cost_category_factors", {})
         self.usd_tolerance: float = data.get("recompute", {}).get("usd_tolerance", 1)
         self.ms_tolerance: float = data.get("recompute", {}).get("ms_tolerance", 0.05)
 
@@ -47,6 +50,15 @@ class RuleIndex:
 
     def group_of(self, rule_id: str) -> str:
         return rule_id.split(".", 1)[0]
+
+    def factors_of(self, rule_ids: List[str], category: Optional[str] = None) -> List[str]:
+        """The factors a finding has to answer: those of every rule it cites, and those of its cost category."""
+        wanted: List[str] = []
+        for rule_id in rule_ids:
+            wanted += (self.rules.get(rule_id) or {}).get("factors") or []
+        if category is not None:
+            wanted += self.cost_category_factors.get(category) or []
+        return list(dict.fromkeys(wanted))
 
 
 class Check(NamedTuple):

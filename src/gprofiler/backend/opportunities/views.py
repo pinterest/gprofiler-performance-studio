@@ -22,6 +22,9 @@
 
 A row reaches a person only after the recompute check passed (R4), so ``proposed`` and
 ``check_failed`` rows never appear with a dollar figure in the first three.
+
+A row whose rule is not concluded, or does not apply, is shown to leaders in a list of its own,
+with the factors behind it. It carries no size, so it is in no total and no roll-up.
 """
 
 from __future__ import annotations
@@ -34,8 +37,11 @@ from backend.opportunities.policy import Policy
 
 # Where a row stands for a reader, from its status.
 PENDING, DRAFT, VETTED, DONE, CLOSED, DROPPED = "pending", "draft", "vetted", "done", "closed", "dropped"
+OPEN, NOT_APPLICABLE = "not_concluded", "does_not_apply"
 STAGE = {
     ledger.PROPOSED: PENDING,  # numbers not recomputed yet
+    ledger.NOT_CONCLUDED: OPEN,  # a factor of its rules is not checked: waits for evidence, not for a person
+    ledger.DOES_NOT_APPLY: NOT_APPLICABLE,  # a factor blocks the rule: looked at, nothing to do
     ledger.CHECKED: DRAFT,  # no expert has vetted it: carries the draft label
     ledger.VERIFIED: DRAFT,
     ledger.GATED: DRAFT,
@@ -99,6 +105,55 @@ def kind(row: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def conclusion_of(row: Dict[str, Any]) -> str:
+    """Whether the rule applies, going by the finding's factors. A row from before findings carried factors applies."""
+    return row["finding"].get("conclusion") or contract.APPLIES
+
+
+def factors_of(row: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The finding's answer to each factor of its rules, with the factor's title and the evidence that answers it."""
+    analyzer = analyzers.by_name(row["analyzer"])
+    known = analyzer.index.factors if analyzer else {}
+    out = []
+    for answer in row["finding"].get("factors") or []:
+        about = known.get(answer.get("factor")) or {}
+        out.append(
+            {
+                "factor": answer.get("factor"),
+                "title": about.get("title") or answer.get("factor"),
+                "state": answer.get("state"),
+                "basis": answer.get("basis"),
+                "answered_by": about.get("answered_by"),
+                "needs": about.get("needs") or answer.get("factor"),
+            }
+        )
+    return out
+
+
+def by_factor(rows: List[Dict[str, Any]], state: str) -> List[Dict[str, Any]]:
+    """The factors that hold rows where they are, most rows first: how many findings, on how many clusters.
+
+    With ``not_checked`` it is the work list of the deep dive: what evidence to fetch, and how much it would settle.
+    """
+    found: Dict[str, Dict[str, Any]] = {}
+    for row in rows:
+        for factor in factors_of(row):
+            if factor["state"] != state:
+                continue
+            entry = found.setdefault(
+                factor["factor"],
+                {
+                    **{k: factor[k] for k in ("factor", "title", "answered_by", "needs")},
+                    "findings": 0,
+                    "clusters": set(),
+                },
+            )
+            entry["findings"] += 1
+            entry["clusters"].add(contract.acting_cluster(row["finding"]))
+    ranked = sorted(found.values(), key=lambda entry: (-entry["findings"], entry["factor"]))
+    return [{**entry, "clusters": len(entry["clusters"])} for entry in ranked]
+
+
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     """A ledger row as the API returns it."""
     out = _json(row)
@@ -107,6 +162,10 @@ def public(row: Dict[str, Any]) -> Dict[str, Any]:
     expert, gate = row.get("expert") or {}, row.get("gate") or {}
     out["id"] = row["opportunity_id"]
     out["stage"] = STAGE[row["status"]]
+    out["conclusion"] = conclusion_of(row)
+    out["factors"] = factors_of(row)
+    # The size it would have once its open factors are clear. For the one finding only: it is added up nowhere.
+    out["if_it_applies"] = (row["finding"].get("size") or {}).get("if_it_applies")
     out["group_title"] = analyzer.title if analyzer else row["group_name"]
     out["kind"] = kind(row)
     if expert.get("verdict") == ledger.ACCEPTED:
@@ -158,8 +217,13 @@ def run_summary(book: ledger.Ledger, run: Dict[str, Any]) -> Dict[str, Any]:
     """One run in numbers: what came in, what the checks and the verifier threw out."""
     meta = run.get("result_meta") or {}
     counts: Dict[str, int] = {}
+    concluded = {c: 0 for c in contract.CONCLUSIONS}
     for event in book.find_events(RUN_EVENTS, run_id=run["run_id"]):
         counts[event["event"]] = counts.get(event["event"], 0) + 1
+        if event["event"] == ledger.EV_CHECKED:
+            # An event from before findings carried factors says nothing, and the rule applied.
+            said = (event.get("detail") or {}).get("conclusion") or contract.APPLIES
+            concluded[said] = concluded.get(said, 0) + 1
     received, malformed = meta.get("received", 0), len(meta.get("malformed") or [])
     check_failed = counts.get(ledger.EV_CHECK_FAILED, 0)
     refuted = counts.get(ledger.EV_VERDICT_PREFIX + contract.REFUTED, 0)
@@ -176,6 +240,10 @@ def run_summary(book: ledger.Ledger, run: Dict[str, Any]) -> Dict[str, Any]:
         "malformed": malformed,
         "check_failed": check_failed,
         "checked": counts.get(ledger.EV_CHECKED, 0),
+        # What passed the check, by what its factors add up to. Only the first goes on to be vetted.
+        "applies": concluded[contract.APPLIES],
+        "not_concluded": concluded[contract.NOT_CONCLUDED],
+        "does_not_apply": concluded[contract.DOES_NOT_APPLY],
         "raised_again": counts.get(ledger.EV_RERAISED, 0) + counts.get(ledger.EV_REOPENED, 0),
         "withdrawn": counts.get(ledger.EV_WITHDRAWN, 0),
         # An analyzer error is an output that was not well formed, or whose numbers did not match the evidence.
@@ -196,11 +264,30 @@ def runs(book: ledger.Ledger, limit: int = 20) -> List[Dict[str, Any]]:
 def program_review(book: ledger.Ledger) -> Dict[str, Any]:
     rows = book.list()
     shown = sorted((r for r in rows if STAGE[r["status"]] in PROGRAM_REVIEW), key=ledger.rank_key)
+    # What waits for evidence, the ones that would be largest first so the deep dive starts with them.
+    # The figure orders the list and is shown with the one finding; it is added up nowhere.
+    waiting = sorted(
+        (r for r in rows if r["status"] == ledger.NOT_CONCLUDED),
+        key=lambda r: (
+            ledger.size_rank(contract.claim(r["finding"])),
+            -(contract.claim(r["finding"]).get("usd_per_year") or 0),
+            r["opportunity_id"],
+        ),
+    )
+    ruled_out = sorted((r for r in rows if r["status"] == ledger.DOES_NOT_APPLY), key=lambda r: r["opportunity_id"])
     by_status: Dict[str, int] = {}
     for row in rows:
         by_status[row["status"]] = by_status.get(row["status"], 0) + 1
     return {
         "rows": [public(r) for r in shown],
+        "not_concluded": {
+            "rows": [public(r) for r in waiting],
+            "waiting_on": by_factor(waiting, contract.NOT_CHECKED),
+        },
+        "does_not_apply": {
+            "rows": [public(r) for r in ruled_out],
+            "blocked_by": by_factor(ruled_out, contract.BLOCKS),
+        },
         "totals": totals(rows),
         "by_status": by_status,
         "runs": runs(book, 5),
@@ -244,6 +331,7 @@ def _sibling(row: Dict[str, Any]) -> Dict[str, Any]:
         "group": row["group_name"],
         "clusters": row["clusters"],
         "status": row["status"],
+        "conclusion": conclusion_of(row),
         "finding": row["finding"]["finding"],
         "size": row["finding"]["size"],
         "when": row["finding"].get("when"),
@@ -288,7 +376,12 @@ def _rules(row: Dict[str, Any], policy: Optional[Policy]) -> List[Dict[str, Any]
     out = []
     for rule_id in row["rules"]:
         rule = (analyzer.index.rules.get(rule_id) if analyzer else None) or {}
-        entry = {"id": rule_id, "title": rule.get("title", ""), "thresholds": rule.get("thresholds") or {}}
+        entry = {
+            "id": rule_id,
+            "title": rule.get("title", ""),
+            "thresholds": rule.get("thresholds") or {},
+            "factors": rule.get("factors") or [],
+        }
         if policy is not None:
             rule_policy = policy.rule(family, rule_id)
             entry.update(status=rule_policy.status, level=rule_policy.level, vetted_by=rule_policy.vetted_by)

@@ -165,6 +165,8 @@ def summary_text(review: Dict[str, Any]) -> str:
             f"  findings received     {run['received']}",
             f"  dropped by the check  {run['malformed'] + run['check_failed']}"
             f"  (analyzer error rate {pct(run['analyzer_error_rate'])})",
+            f"  passed the check      {run['applies']} apply, {run['not_concluded']} not concluded,"
+            f" {run['does_not_apply']} do not apply",
             f"  refuted by verifier   {run['refuted']} of {run['verified']} verified",
             f"  sent to an expert     {run['to_expert']}",
             f"  cleared for a ticket  {run['cleared_for_ticket']}",
@@ -240,10 +242,22 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         groups[finding["group"]] = groups.get(finding["group"], 0) + 1
     found = ", ".join(f"{count} in {group}" for group, count in sorted(groups.items())) or "none"
     print(f"{args.out}: {len(result['opportunities'])} findings ({found})")
+    concluded = result["coverage"]["conclusions"]
+    print(
+        f"  the rule applies in {concluded['applies']}, is not concluded in {concluded['not_concluded']},"
+        f" does not apply in {concluded['does_not_apply']}"
+    )
     for name, buckets in result["totals"].items():
         print(f"  {name}: " + ", ".join(f"{bucket} {usd(amount)}" for bucket, amount in buckets.items()))
     for note in result["notes"]:
         print(f"  note: {note}")
+    if result["deep_dive"]:
+        print("  to conclude the rest, the deep dive has to fetch:")
+    for entry in result["deep_dive"]:
+        where = f"{len(entry['clusters'])} cluster" + ("" if len(entry["clusters"]) == 1 else "s")
+        print(f"    {entry['needs']}: for {where}, {entry['findings']} findings wait on it")
+        for answered_by in entry["answers"].values():
+            print(f"      {answered_by}")
     return 0
 
 
@@ -272,7 +286,15 @@ def _checked(family: str, version: str, bundle: Any, findings: List[Any]) -> Tup
     return answer, {row["opportunity_id"]: row for row in book.list()}
 
 
+def _passed(row: Optional[Dict[str, Any]]) -> bool:
+    """The row's numbers and factors matched the evidence, whatever the factors add up to."""
+    return bool(row) and bool(((row or {}).get("check_result") or {}).get("passed"))
+
+
 def score(frozen_dir: str, result_path: Optional[str], family: str, max_error_rate: float) -> Tuple[int, str]:
+    _use_backend_code()
+    from backend.opportunities.ledger import AFTER_CHECK
+
     frozen = Path(frozen_dir)
     bundle = load(str(frozen / "bundle.json"))
     expected = load(str(frozen / "result.json"))["opportunities"]
@@ -282,13 +304,19 @@ def score(frozen_dir: str, result_path: Optional[str], family: str, max_error_ra
 
     # 1. The check itself: every expected finding passes, every seeded wrong one is caught.
     _, rows = _checked(family, "frozen", bundle, expected)
-    not_passing = sorted(f["id"] for f in expected if rows.get(f["id"], {}).get("status") != "checked")
+    not_passing = sorted(f["id"] for f in expected if not _passed(rows.get(f["id"])))
+    # A finding that passes lands where its factors send it, and only one whose rule applies goes on.
+    misplaced = sorted(
+        f["id"]
+        for f in expected
+        if _passed(rows.get(f["id"])) and rows[f["id"]]["status"] != AFTER_CHECK[f["conclusion"]]
+    )
     escaped = []
     for seeded in wrong:
         submitted = {k: v for k, v in seeded.items() if k != "why_wrong"}
         others = [f for f in expected if f["id"] != seeded["id"]]
         _, rows = _checked(family, "frozen", bundle, others + [submitted])
-        if rows.get(seeded["id"], {}).get("status") == "checked":
+        if _passed(rows.get(seeded["id"])):
             escaped.append(f"{seeded['id']} ({seeded['why_wrong']})")
     lines += [
         "The recompute check",
@@ -296,8 +324,9 @@ def score(frozen_dir: str, result_path: Optional[str], family: str, max_error_ra
         f"  seeded wrong findings caught    {len(wrong) - len(escaped)} of {len(wrong)}",
     ]
     lines += [f"    does not pass: {name}" for name in not_passing]
+    lines += [f"    passes, and is not where its factors send it: {name}" for name in misplaced]
     lines += [f"    not caught: {name}" for name in escaped]
-    failed |= bool(not_passing or escaped)
+    failed |= bool(not_passing or misplaced or escaped)
 
     # 2. An analyzer's result on the frozen evidence.
     if result_path:
@@ -308,7 +337,7 @@ def score(frozen_dir: str, result_path: Optional[str], family: str, max_error_ra
         answer, rows = _checked(family, "scored", bundle, reported)
         malformed = answer["malformed"]
         dropped = {i: r for i, r in rows.items() if r["status"] == "check_failed"}
-        passing = {i: r for i, r in rows.items() if r["status"] == "checked"}
+        passing = {i: r for i, r in rows.items() if _passed(r)}
         errors = len(malformed) + len(dropped)
         error_rate = errors / len(reported) if reported else 0.0
 
@@ -327,6 +356,10 @@ def score(frozen_dir: str, result_path: Optional[str], family: str, max_error_ra
                     f"{row['opportunity_id']}: {row['size_kind']} {usd(row.get('usd_per_year'))},"
                     f" expected {want['size'].get('kind')} {usd(want['size'].get('usd_per_year'))}"
                 )
+            if row and row["finding"]["conclusion"] != want["conclusion"]:
+                differs.append(
+                    f"{row['opportunity_id']}: concluded {row['finding']['conclusion']}, expected {want['conclusion']}"
+                )
 
         lines += [
             "",
@@ -342,7 +375,7 @@ def score(frozen_dir: str, result_path: Optional[str], family: str, max_error_ra
         for opportunity_id, row in sorted(dropped.items()):
             lines.append(f"    dropped {opportunity_id}: {'; '.join(row['check_result']['problems'])}")
         lines += [f"    missed {name}" for name in missed]
-        lines += [f"    size differs, {text}" for text in sorted(differs)]
+        lines += [f"    differs from the expected finding, {text}" for text in sorted(differs)]
         lines += [f"    not in the expected set, passes the check, for a person to read: {name}" for name in extra]
         failed |= error_rate > max_error_rate or bool(missed)
 

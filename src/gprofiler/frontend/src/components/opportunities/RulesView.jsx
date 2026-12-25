@@ -61,7 +61,9 @@ const RulesView = ({ version, settings }) => {
                         more accepted
                     </>
                 )}
-                . Only the policy file changes a level; nothing on this page does.
+                . Only the policy file changes a level; nothing on this page does. Of the findings that cite a rule and
+                passed the check, the page says how many apply, how many wait for evidence on a factor, and how many a
+                factor ruled out.
             </Typography>
             <TableContainer sx={{ backgroundColor: 'white.main', borderRadius: 1, boxShadow: 1 }}>
                 <Table size='small'>
@@ -73,6 +75,7 @@ const RulesView = ({ version, settings }) => {
                                 'Acts at',
                                 'Expert verdicts',
                                 'Accepted',
+                                'Applies / open / ruled out',
                                 'Failed the check',
                                 'Refuted',
                                 'Tickets',
@@ -107,6 +110,11 @@ const RulesView = ({ version, settings }) => {
                                     </TableCell>
                                     <TableCell sx={CELL}>{rule.expert_verdicts}</TableCell>
                                     <TableCell sx={CELL}>{rate(rule.accept_rate, rule.expert_verdicts)}</TableCell>
+                                    <TableCell sx={{ ...CELL, whiteSpace: 'nowrap' }}>
+                                        {rule.checked
+                                            ? `${rule.applies} / ${rule.not_concluded} / ${rule.does_not_apply}`
+                                            : '—'}
+                                    </TableCell>
                                     <TableCell sx={CELL}>
                                         {checks
                                             ? `${rule.check_failed} of ${checks} (${formatPercent(

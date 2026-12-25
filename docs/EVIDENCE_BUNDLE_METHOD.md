@@ -14,8 +14,10 @@ recomputes each finding from that file, which is why the file has to carry every
 rests on.
 
 A number the sources do not have is `null`, and `missing` says so in words. `null` is not zero: a
-cluster with no utilization is not an idle cluster. An analyzer that needs the number has no
-finding for that cluster.
+cluster with no utilization is not an idle cluster. A rule that needs the number to pick a
+candidate has no finding for that cluster. A rule that needs it to answer a
+[factor](EFFICIENCY_OPPORTUNITIES.md#factors-before-a-rule-applies) reports the finding as not
+concluded, with no size, and names the number under `deep_dive`.
 
 ## The request path
 
@@ -114,6 +116,23 @@ profile because its name looks similar.
 When a profile source could not return the whole tree, `unresolved_pct` is the share of samples it
 left out. They count toward no category, so each share is low by at most that much.
 
+## CPU on event loops
+
+A cluster that waits on an outside party can run hotter only if its own work would not queue behind
+that wait. On an event loop it would: one slow piece of the service's code holds up every request
+the loop serves. Three numbers in `profile` say how much of that there is.
+
+- `event_loop_cpu_pct` is the share of CPU samples under a frame that runs an event loop. Zero means
+  the profile shows no event loop.
+- `event_loop_app_cpu_pct` is the share of those samples that run under the first application frame
+  below the loop. The rest is the runtime reading, writing and dispatching. It is `null` without
+  application patterns, because the split cannot be made.
+- `event_loop_unresolved_pct` is the share of the loop's samples the profile source left out. They
+  can be either, so a rule adds them to the service's own share before it clears anything.
+
+When nothing the source returned is on an event loop and it left samples out, `event_loop_cpu_pct`
+is `null` and not zero: whether there is a loop is not known.
+
 ## Utilization and cost
 
 The builder copies utilization, host counts, autoscaler settings, load tests and owners from its
@@ -122,6 +141,38 @@ average and a percentile of is the source's to define and to state.
 
 It computes one number itself. A cluster with hosts and instance types but no cost gets
 `hosts × hourly rate of its instance mix × 8,760`, with the arithmetic in `cost_basis`.
+
+## What saving CPU costs elsewhere
+
+CPU is not the only thing a cluster pays for, and some facts that decide a finding are in no
+metric. The builder copies them from its sources and computes nothing from them. The rule does the
+arithmetic, so the recompute check can redo it.
+
+- **`utilization.disk_busy_p95_pct` and `utilization.network_p95_pct`** follow the traffic. With a
+  share `f` of the hosts gone, each host that stays carries `1 / (1 − f)` of what it did. A rule
+  projects both to the fleet its CPU-based size assumes and compares that with its limit. Memory
+  and disk space do not follow the traffic, so they are compared as they are.
+- **`utilization.holds_shard` and `utilization.spare_replica_pct`.** A host that holds a shard can
+  go only as a replica the data does not need. The spare share clears the finding, and caps its
+  size when it is under what CPU alone would free.
+- **`tradeoffs.compression`.** Compression trades CPU for bytes. With `compressed_gb_per_day`,
+  `ratio` and `usd_per_gb`, sending the same data uncompressed adds
+  `compressed_gb_per_day × (ratio − 1) × 365 × usd_per_gb` a year. A rule sets that against the
+  dollars of CPU the profile shows in compression.
+- **`calls[].rounds_depend`.** Traces show that a caller goes to a callee in rounds, and not why.
+  Only someone who knows the code can say whether a later round uses what an earlier one returned.
+
+## The second pass
+
+The first pass reads the same things for every cluster. What the section above lists is often
+costly to fetch, or has to be asked of an owner, and it matters for a few clusters only: those an
+analyzer picked as candidates. So the analyzer names what its open findings wait on, and
+`--deep-dive` fetches that for those clusters and no others.
+
+The second pass adds facts to the clusters and calls the file already has. It reads no traces, adds
+no cluster and no call, and ignores every name the file does not have, because the list it works
+from is text an analyzer wrote. Each pass is recorded under `deep_dives`: what was asked, which
+source answered and for how many clusters, and what nothing answered.
 
 ## What the numbers cannot tell
 
@@ -141,3 +192,7 @@ It computes one number itself. A cluster with hosts and instance types but no co
   libraries and nothing of your own code.
 - Utilization and cost are as good as their sources. The file records where each came from, not
   whether it is right.
+- The event loop reading knows the loops of common open-source runtimes. A runtime it does not know
+  reads as no event loop, which clears the factor. Add its frames under `event_loop_patterns`.
+- Projecting disk I/O and the network assumes both scale with the traffic per host. A compaction or
+  a backup that runs whatever the traffic makes the projection too high.

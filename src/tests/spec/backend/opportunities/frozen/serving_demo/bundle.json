@@ -26,8 +26,11 @@
           "serde": 21,
           "rpc_framework": 6,
           "gc": 4,
-          "compression": 1
-        }
+          "compression": 3,
+          "crypto": 1
+        },
+        "event_loop_cpu_pct": 18,
+        "event_loop_app_cpu_pct": 12
       },
       "utilization": {
         "cpu_avg_pct": 22,
@@ -38,7 +41,9 @@
         "usd_per_year": 2400000,
         "instance_types": [
           "c7g.4xlarge"
-        ]
+        ],
+        "disk_busy_p95_pct": 12,
+        "holds_shard": false
       },
       "autoscaler": {
         "min": 360,
@@ -58,7 +63,12 @@
       "profile": {
         "status": "ok",
         "type": "cpu",
-        "env": "prod"
+        "env": "prod",
+        "cpu_by_category_pct": {
+          "compression": 8,
+          "serde": 3,
+          "gc": 1
+        }
       },
       "utilization": {
         "cpu_avg_pct": 18,
@@ -69,7 +79,9 @@
         "usd_per_year": 1500000,
         "instance_types": [
           "m7g.2xlarge"
-        ]
+        ],
+        "disk_busy_p95_pct": 6,
+        "holds_shard": false
       },
       "autoscaler": {
         "min": 240,
@@ -89,7 +101,12 @@
       "profile": {
         "status": "ok",
         "type": "cpu",
-        "env": "canary"
+        "env": "canary",
+        "cpu_by_category_pct": {
+          "logging_metrics": 5
+        },
+        "event_loop_cpu_pct": 30,
+        "event_loop_app_cpu_pct": 10
       },
       "utilization": {
         "cpu_avg_pct": 30,
@@ -100,7 +117,9 @@
         "usd_per_year": 600000,
         "instance_types": [
           "c7g.2xlarge"
-        ]
+        ],
+        "disk_busy_p95_pct": 20,
+        "holds_shard": false
       },
       "autoscaler": null,
       "load_test": null
@@ -128,7 +147,8 @@
         "instance_types": [
           "r7g.4xlarge"
         ],
-        "holds_shard": true
+        "holds_shard": true,
+        "disk_busy_p95_pct": 35
       },
       "autoscaler": null,
       "load_test": null
@@ -170,7 +190,10 @@
       "profile": {
         "status": "ok",
         "type": "cpu",
-        "env": "prod"
+        "env": "prod",
+        "cpu_by_category_pct": {
+          "compression": 5
+        }
       },
       "utilization": {
         "cpu_avg_pct": 40,
@@ -181,13 +204,52 @@
         "usd_per_year": 1200000,
         "instance_types": [
           "c7gn.4xlarge"
-        ]
+        ],
+        "disk_busy_p95_pct": 5,
+        "network_p95_pct": 55,
+        "holds_shard": false
       },
       "autoscaler": {
         "min": 180,
         "max": 220,
         "target_cpu_pct": 45
       },
+      "load_test": null,
+      "tradeoffs": {
+        "compression": {
+          "compressed_gb_per_day": 9000,
+          "ratio": 4,
+          "usd_per_gb": 0.01
+        }
+      }
+    },
+    "upload-spool": {
+      "owner": "media-team",
+      "traced": "server_spans",
+      "path_share_pct": {
+        "home": 2,
+        "search": null
+      },
+      "outside_wait_pct": 5,
+      "profile": {
+        "status": "ok",
+        "type": "cpu",
+        "env": "prod"
+      },
+      "utilization": {
+        "cpu_avg_pct": 15,
+        "cpu_p95_pct": 25,
+        "mem_p95_pct": 45,
+        "disk_p95_pct": 60,
+        "disk_busy_p95_pct": 55,
+        "hosts": 90,
+        "usd_per_year": 540000,
+        "instance_types": [
+          "i4g.2xlarge"
+        ],
+        "holds_shard": false
+      },
+      "autoscaler": null,
       "load_test": null
     },
     "account-api": {
@@ -223,7 +285,8 @@
       "group_ms": 61,
       "longest_round_ms": 12,
       "gates_fan_out": true,
-      "storage_read": false
+      "storage_read": false,
+      "rounds_depend": false
     },
     {
       "caller": "feed-api",

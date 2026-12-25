@@ -41,7 +41,11 @@ from gprofiler_dev.postgres.opportunity_ledger import (  # noqa: F401
 
 PROPOSED = "proposed"  # an analyzer reported it; nothing has checked it yet
 CHECK_FAILED = "check_failed"  # the recompute check found a mismatch; counts as an analyzer error
-CHECKED = "checked"  # numbers and group recomputed from the evidence; waits for the verifier
+CHECKED = (
+    "checked"  # numbers, group and factors recomputed from the evidence, and the rule applies; waits for the verifier
+)
+NOT_CONCLUDED = "not_concluded"  # passed the check, and a factor of its rules is not checked: waits for evidence
+DOES_NOT_APPLY = "does_not_apply"  # passed the check, and a factor blocks the rule: looked at, nothing to do
 VERIFIED = "verified"  # the verifier gave a verdict and a confidence; waits for the gate
 REFUTED = "refuted"  # the verifier refuted it; never becomes a ticket
 GATED = "gated"  # waits for an efficiency expert
@@ -57,6 +61,8 @@ STATUSES = (
     PROPOSED,
     CHECK_FAILED,
     CHECKED,
+    NOT_CONCLUDED,
+    DOES_NOT_APPLY,
     VERIFIED,
     REFUTED,
     GATED,
@@ -70,12 +76,17 @@ STATUSES = (
 )
 
 # Nobody has decided on these yet, so a new run replaces their content and restarts the checks.
-UNDECIDED = (PROPOSED, CHECK_FAILED, CHECKED, VERIFIED, REFUTED, GATED, WITHDRAWN)
+UNDECIDED = (PROPOSED, CHECK_FAILED, CHECKED, NOT_CONCLUDED, DOES_NOT_APPLY, VERIFIED, REFUTED, GATED, WITHDRAWN)
+
+# Where a finding goes once its numbers pass the check, by what its factors add up to. Only one
+# whose rule applies goes on to the verifier, the gate and a ticket. The other two stop here: they
+# carry no size, and a later run with fuller evidence replaces them.
+AFTER_CHECK = {"applies": CHECKED, "not_concluded": NOT_CONCLUDED, "does_not_apply": DOES_NOT_APPLY}
 
 
 # Still moving through the stations. A run that covers the cluster and no longer reports one of
 # these withdraws it.
-IN_FLIGHT = (PROPOSED, CHECKED, VERIFIED, GATED, ACCEPTED)
+IN_FLIGHT = (PROPOSED, CHECKED, NOT_CONCLUDED, DOES_NOT_APPLY, VERIFIED, GATED, ACCEPTED)
 
 # Event names. The history is append-only, and the scorecard and the run summaries are counted from it.
 EV_PROPOSED = "proposed"
@@ -127,6 +138,10 @@ def rule_detail(row: Dict[str, Any]) -> Dict[str, Any]:
 # Dollars that can be counted rank first, then upper bounds, then time savings. A figure given for
 # scale only is not a saving and never outranks one.
 _KIND_RANK = {"counted": 0, "upper_bound": 1, "time": 2, "not_counted": 3, "not_sized": 4}
+
+
+def size_rank(size: Dict[str, Any]) -> int:
+    return _KIND_RANK.get(str(size.get("kind")), 5)
 
 
 def rank_key(row: Dict[str, Any]) -> Any:

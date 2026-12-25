@@ -116,6 +116,36 @@ PROFILE = {
     ],
 }
 
+# A service that does its own work on the event loop: 800 of 1,000 samples under the loop, 400 of them its handler's.
+ON_A_LOOP = {
+    "name": "all",
+    "value": 1_000,
+    "children": [
+        {
+            "name": "io/netty/channel/nio/NioEventLoop.run(NioEventLoop.java)",
+            "value": 800,
+            "children": [
+                {"name": "io/netty/channel/AbstractChannel.read(AbstractChannel.java)", "value": 200},
+                {
+                    "name": "com/example/feed/FeedHandler.handle(FeedHandler.java)",
+                    "value": 400,
+                    "children": [
+                        {
+                            "name": "com/fasterxml/jackson/databind/ObjectMapper.writeValue(ObjectMapper.java)",
+                            "value": 300,
+                        }
+                    ],
+                },
+            ],
+        },
+        {
+            "name": "java/lang/Thread.run(Thread.java)",
+            "value": 200,
+            "children": [{"name": "com/example/feed/Refresh.run(Refresh.java)", "value": 200}],
+        },
+    ],
+}
+
 CONFIG = {
     "trace_store": {"url": "http://trace-store.invalid", "cluster_tag": "server_host_type"},
     "client": {"services": ["web"], "root_prefix": "timing/"},
@@ -627,6 +657,14 @@ class Profiles(unittest.TestCase):
         with self.assertRaises(ValueError):
             eb.compile_categories({"Not A Slug": ["x"]})
 
+    def test_a_deployment_adds_its_own_patterns_and_keeps_the_starter_ones(self):
+        categories = dict(eb.compile_categories({}, {"serde": ["com/example/codec/"]}))
+
+        self.assertTrue(categories["serde"].search("com/example/codec/RowCodec.encode"))
+        self.assertTrue(categories["serde"].search("com/fasterxml/jackson/databind/ObjectMapper.writeValue"))
+        with self.assertRaisesRegex(ValueError, "no category gc, serdes to add to"):
+            eb.compile_categories({"gc": None}, {"gc": ["x"], "serdes": ["x"]})
+
     def test_the_starter_patterns_name_the_libraries_they_are_for(self):
         expected = {
             "javax/crypto/Cipher.doFinal(Cipher.java)": "crypto",
@@ -635,7 +673,14 @@ class Profiles(unittest.TestCase):
             "java/util/zip/Inflater.inflate(Inflater.java)": "compression",
             "com/google/protobuf/CodedOutputStream.writeString(CodedOutputStream.java)": "serde",
             "org/apache/thrift/protocol/TBinaryProtocol.readString(TBinaryProtocol.java)": "serde",
+            "org/codehaus/jackson/impl/Utf8StreamParser.nextToken(Utf8StreamParser.java)": "serde",
+            "com/google/flatbuffers/FlatBufferBuilder.prep(FlatBufferBuilder.java)": "serde",
+            "com/example/cache/RowForyCodec_0.read(RowForyCodec_0.java)": "serde",
             "dumps (/usr/lib/python3.10/json/__init__.py:231)": "serde",
+            "(/usr/lib/python3.12/lib-dynload/_json.cpython-312-x86_64-linux-gnu.so)": "serde",
+            "apache::thrift::py::ProtocolBase<apache::thrift::py::BinaryProtocol>::readStruct(_object*)": "serde",
+            "encoding/json.(*decodeState).object": "serde",
+            "google.golang.org/protobuf/internal/impl.(*MessageInfo).unmarshal": "serde",
             "G1ParScanThreadState::trim_queue": "gc",
             "runtime.gcBgMarkWorker": "gc",
             "_int_malloc": "allocation",
@@ -651,6 +696,82 @@ class Profiles(unittest.TestCase):
 
         self.assertEqual(found, expected)
 
+    def loops(self, tree, app=True):
+        is_app = (lambda name: self.cfg.match_app(name) is not None) if app else None
+        return eb.event_loop_shares(tree, self.evidence.event_loops, is_app)
+
+    def test_cpu_on_an_event_loop_and_the_share_of_it_that_is_the_services_own_work(self):
+        # 800 of 1,000 samples run under the loop, and 400 of those under the service's handler, whatever it calls.
+        self.assertEqual(
+            self.loops(ON_A_LOOP),
+            {"event_loop_cpu_pct": 80.0, "event_loop_app_cpu_pct": 50.0, "event_loop_unresolved_pct": 0.0},
+        )
+        # The fixture profile spends 2,000 of 10,000 samples in the loop itself, and runs its handler elsewhere.
+        self.assertEqual(
+            self.loops(PROFILE),
+            {"event_loop_cpu_pct": 20.0, "event_loop_app_cpu_pct": 0.0, "event_loop_unresolved_pct": 0.0},
+        )
+
+    def test_without_application_patterns_the_own_work_share_is_not_known(self):
+        shares = self.loops(ON_A_LOOP, app=False)
+
+        self.assertEqual((shares["event_loop_cpu_pct"], shares["event_loop_app_cpu_pct"]), (80.0, None))
+
+    def test_a_profile_with_no_event_loop_says_zero_unless_the_source_left_samples_out(self):
+        threads = {"name": "java/lang/Thread.run(Thread.java)", "value": 70}
+        whole = {"name": "all", "value": 70, "children": [threads]}
+        cut = {"name": "all", "value": 100, "children": [threads, {"name": "(cut)", "value": 30, "unresolved": True}]}
+
+        self.assertEqual(self.loops(whole)["event_loop_cpu_pct"], 0.0)
+        # The 30 samples that were cut could run on a loop, so nothing is said.
+        self.assertIsNone(self.loops(cut)["event_loop_cpu_pct"])
+
+    def test_what_the_source_left_out_under_a_loop_is_counted_apart(self):
+        tree = {
+            "name": "all",
+            "value": 1_000,
+            "children": [
+                {
+                    "name": "io/netty/channel/epoll/EpollEventLoop.run(EpollEventLoop.java)",
+                    "value": 1_000,
+                    "children": [
+                        {"name": "com/example/feed/FeedHandler.handle(FeedHandler.java)", "value": 200},
+                        {"name": "(cut off by the source)", "value": 300, "unresolved": True},
+                    ],
+                }
+            ],
+        }
+
+        # Its own work is 20% of the loop for sure, and up to 50% if all that was cut is its own too.
+        self.assertEqual(
+            self.loops(tree),
+            {"event_loop_cpu_pct": 100.0, "event_loop_app_cpu_pct": 20.0, "event_loop_unresolved_pct": 30.0},
+        )
+
+    def test_the_starter_event_loop_patterns_name_the_runtimes_they_are_for(self):
+        expected = {
+            "io/netty/channel/nio/NioEventLoop.run(NioEventLoop.java)": True,
+            "io/netty/channel/epoll/EpollEventLoop.run_[j]": True,
+            "uv_run": True,
+            "_run_once (/usr/lib/python3.10/asyncio/base_events.py:1909)": True,
+            "start (/srv/app/venv/lib/python3.10/site-packages/tornado/ioloop.py:199)": True,
+            "folly::EventBase::loopBody(int, bool)": True,
+            "io/netty/channel/AbstractChannel.write(AbstractChannel.java)": False,
+            "java/util/concurrent/ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java)": False,
+            "com/example/feed/FeedHandler.handle(FeedHandler.java)": False,
+        }
+
+        self.assertEqual({frame: bool(self.evidence.event_loops.search(frame)) for frame in expected}, expected)
+
+    def test_a_deployment_names_its_own_event_loops_or_turns_the_reading_off(self):
+        _, own = load(self.tmp.name, event_loop_patterns=["com/example/reactor/Reactor\\.spin"])
+        _, off = load(self.tmp.name, event_loop_patterns=[])
+
+        self.assertTrue(own.event_loops.search("com/example/reactor/Reactor.spin(Reactor.java)"))
+        self.assertFalse(own.event_loops.search("io/netty/channel/nio/NioEventLoop.run(NioEventLoop.java)"))
+        self.assertIsNone(off.event_loops)
+        self.assertEqual(eb.event_loop_shares(ON_A_LOOP, off.event_loops, None), {})
+
     def profile(self, cluster, trees, out_dir=None):
         src = FakeProfiles(trees)
         entry = eb.profile_of(cluster, src, set(trees), self.cfg, self.evidence, self.window, out_dir)
@@ -665,6 +786,7 @@ class Profiles(unittest.TestCase):
         self.assertEqual(entry["window"], "2026-12-24T11:00:00Z/2026-12-24T12:00:00Z")
         self.assertEqual(entry["app_cpu_pct"], 70.0)
         self.assertEqual(entry["cpu_by_category_pct"]["serde"], 25.0)
+        self.assertEqual((entry["event_loop_cpu_pct"], entry["event_loop_app_cpu_pct"]), (20.0, 0.0))
         self.assertEqual(entry["path"], "profiles/feed-api-prod.json")
         with open(os.path.join(self.tmp.name, entry["path"])) as f:
             self.assertEqual(json.load(f)["value"], 10_000)
@@ -721,6 +843,37 @@ class Facts(unittest.TestCase):
 
         self.assertEqual(clusters["a-prod"]["labels"], {"platform": "vm", "tier": 1, "sources": ["inventory"]})
 
+    def test_what_a_cluster_trades_its_cpu_for_is_a_fact_like_any_other(self):
+        clusters = self.clusters()
+        moved = {"compressed_gb_per_day": 900, "ratio": 4, "usd_per_gb": 0.01}
+
+        eb.merge_facts(clusters, {"clusters": {"a-prod": {"tradeoffs": {"compression": moved}}}}, "network bill")
+
+        self.assertEqual(clusters["a-prod"]["tradeoffs"], {"compression": moved, "sources": ["network bill"]})
+
+    def test_a_source_says_whether_rounds_need_each_other_for_the_calls_traces_gave(self):
+        calls = [
+            {"caller": "a-prod", "callee": "b-prod", "op": "get", "rounds": 3},
+            {"caller": "a-prod", "callee": "b-prod", "op": "put", "rounds": 2},
+            {"caller": "a-prod", "callee": "c-prod", "op": "get", "rounds": 2},
+        ]
+        facts = {
+            "calls": [
+                {"caller": "a-prod", "callee": "b-prod", "op": "get", "rounds_depend": False},
+                {"caller": "a-prod", "callee": "z-prod", "rounds_depend": True},  # no such call in the traces
+                {"caller": "a-prod", "callee": "c-prod", "rounds_depend": "no"},  # not a yes or a no
+                "not an object",
+            ]
+        }
+
+        written = eb.merge_call_facts(calls, facts, "owners")
+
+        self.assertEqual(written, 1)
+        self.assertEqual((calls[0]["rounds_depend"], calls[0]["sources"]), (False, ["owners"]))
+        self.assertNotIn("rounds_depend", calls[1])
+        self.assertNotIn("rounds_depend", calls[2])
+        self.assertEqual(len(calls), 3)
+
     def test_a_source_cannot_add_clusters(self):
         clusters = self.clusters()
 
@@ -751,6 +904,139 @@ class Facts(unittest.TestCase):
         self.assertEqual(unpriced, ["z9.huge"])
         self.assertNotIn("usd_per_year", clusters["a-prod"]["utilization"])
         self.assertNotIn("usd_per_year", clusters["b-prod"]["utilization"])  # two types and no counts: no guess
+
+
+class DeepDive(unittest.TestCase):
+    """The second pass: fetch what an analyzer's open findings wait on, for the clusters they name."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def dive(self, work, sources, facts, bundle=None, profiles=None):
+        """Run the second pass over a built bundle. Returns the bundle and what each source was asked."""
+        bundle = bundle or built(self.tmp.name)
+        with open(os.path.join(self.tmp.name, "deep.json"), "w") as f:
+            json.dump(facts, f)
+        cfg, evidence = load(self.tmp.name, deep_dive_sources=sources)
+        registry = registry_with(profiles or FakeProfiles({"feed-api": PROFILE}))
+        asked = []
+
+        def recording(options, ctx):
+            read = eb.table_source(options, ctx)
+
+            def source(names, ctx):
+                asked.append((options["label"], ctx.deep_dive["needs"], names))
+                return read(names, ctx)
+
+            return source
+
+        registry.source("table", recording)
+        eb.deep_dive(bundle, work, cfg, evidence, registry, self.tmp.name, now=NOW)
+        return bundle, asked
+
+    SOURCES = [
+        {"type": "table", "label": "host metrics", "answers": ["disk_io", "network"], "path": "deep.json"},
+        {"type": "table", "label": "storage owners", "answers": ["shard"], "path": "deep.json"},
+    ]
+
+    def test_a_source_is_asked_only_what_it_answers_and_only_about_the_clusters_named(self):
+        work = [{"needs": "disk_io", "findings": 2, "clusters": ["feed-api-prod", "made-up-by-the-analyzer"]}]
+        facts = {
+            "clusters": {
+                "feed-api-prod": {"utilization": {"disk_busy_p95_pct": 12}},
+                "ranker-prod": {"utilization": {"disk_busy_p95_pct": 40}},
+            }
+        }
+
+        bundle, asked = self.dive(work, self.SOURCES, facts)
+
+        self.assertEqual(asked, [("host metrics", "disk_io", ["feed-api-prod"])])
+        feed, ranker = bundle["clusters"]["feed-api-prod"], bundle["clusters"]["ranker-prod"]
+        self.assertEqual(feed["utilization"]["disk_busy_p95_pct"], 12)
+        self.assertEqual(feed["utilization"]["sources"], ["host metrics", "table"])
+        self.assertEqual(feed["utilization"]["cpu_avg_pct"], 34)  # what the first pass read stays
+        # The source knew about ranker-prod too. No finding waits on it, so it is not written.
+        self.assertNotIn("disk_busy_p95_pct", ranker["utilization"])
+        self.assertNotIn("made-up-by-the-analyzer", bundle["clusters"])
+        self.assertEqual(
+            bundle["deep_dives"],
+            [
+                {
+                    "at": "2026-12-24T12:00:00Z",
+                    "by": f"evidence_bundle {eb.VERSION}",
+                    "fetched": [{"needs": "disk_io", "clusters": 1, "sources": ["host metrics"]}],
+                    "missing": [],
+                }
+            ],
+        )
+
+    def test_what_nothing_is_configured_to_answer_is_named_as_missing(self):
+        work = [{"needs": "compression_transfer", "clusters": ["feed-api-prod"]}]
+
+        bundle, asked = self.dive(work, self.SOURCES, {})
+
+        self.assertEqual(asked, [])
+        self.assertEqual(
+            bundle["deep_dives"][0]["missing"],
+            ["compression_transfer: nothing is configured that answers it (1 clusters wait on it)"],
+        )
+
+    def test_whether_rounds_need_each_other_is_written_to_the_calls_that_were_asked_about(self):
+        sources = [{"type": "table", "label": "owners", "answers": ["call_dependencies"], "path": "deep.json"}]
+        work = [
+            {
+                "needs": "call_dependencies",
+                "clusters": ["feed-api-prod"],
+                "calls": [["feed-api-prod", "ranker-prod"], ["feed-api-prod", "no-such-callee"]],
+            }
+        ]
+        facts = {
+            "calls": [
+                {"caller": "feed-api-prod", "callee": "ranker-prod", "rounds_depend": False},
+                {"caller": "feed-api-prod", "callee": "search-prod", "rounds_depend": True},  # not asked about
+            ]
+        }
+
+        bundle, _ = self.dive(work, sources, facts)
+
+        by_callee = {c["callee"]: c for c in bundle["calls"] if c["caller"] == "feed-api-prod"}
+        self.assertIs(by_callee["ranker-prod"]["rounds_depend"], False)
+        self.assertNotIn("rounds_depend", by_callee["search-prod"])
+
+    def test_a_question_about_event_loops_reads_the_profile_of_those_clusters_again(self):
+        first = built(self.tmp.name, profiles=FakeProfiles({}))  # no profile in the window of the first pass
+        self.assertEqual(first["clusters"]["feed-api-prod"]["profile"]["status"], "none")
+        profiles = FakeProfiles({"feed-api": ON_A_LOOP, "ranker": ON_A_LOOP})
+
+        bundle, _ = self.dive([{"needs": "event_loop", "clusters": ["feed-api-prod"]}], [], {}, first, profiles)
+
+        profile = bundle["clusters"]["feed-api-prod"]["profile"]
+        self.assertEqual((profile["status"], profile["event_loop_app_cpu_pct"]), ("ok", 50.0))
+        self.assertEqual(profiles.asked, ["feed-api"])  # and no other cluster's
+        self.assertEqual(
+            bundle["deep_dives"][0]["fetched"],
+            [{"needs": "event_loop", "clusters": 1, "sources": ["profiles (studio_api)"]}],
+        )
+
+    def test_a_profile_the_first_pass_read_stays_when_the_second_finds_none(self):
+        bundle, _ = self.dive([{"needs": "event_loop", "clusters": ["feed-api-prod"]}], [], {}, None, FakeProfiles({}))
+
+        self.assertEqual(bundle["clusters"]["feed-api-prod"]["profile"]["status"], "ok")
+        self.assertEqual(bundle["deep_dives"][0]["missing"], [])
+
+    def test_a_work_list_that_is_not_one_fetches_nothing(self):
+        work = [
+            "fetch everything",
+            {"needs": 5, "clusters": ["feed-api-prod"]},
+            {"needs": "disk_io", "clusters": "all"},
+        ]
+
+        bundle, asked = self.dive(work, self.SOURCES, {"clusters": {"feed-api-prod": {"owner": "someone-else"}}})
+
+        self.assertEqual(asked, [])
+        self.assertEqual(bundle["deep_dives"][0]["fetched"], [])
+        self.assertEqual(bundle["clusters"]["feed-api-prod"]["owner"], "home-feed-team")
 
 
 class Bundle(unittest.TestCase):

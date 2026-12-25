@@ -472,8 +472,8 @@ CREATE TABLE IF NOT EXISTS EfficiencyOpportunities (
     size_kind text NOT NULL,
     usd_per_year bigint NULL,
     status text NOT NULL CHECK (status IN (
-        'proposed', 'check_failed', 'checked', 'verified', 'refuted', 'gated', 'accepted',
-        'rejected', 'ticketed', 'declined', 'fixed', 'measured', 'withdrawn')),
+        'proposed', 'check_failed', 'checked', 'not_concluded', 'does_not_apply', 'verified', 'refuted',
+        'gated', 'accepted', 'rejected', 'ticketed', 'declined', 'fixed', 'measured', 'withdrawn')),
     first_run_id uuid NOT NULL,
     last_run_id uuid NOT NULL,
     first_seen_at timestamp NOT NULL,

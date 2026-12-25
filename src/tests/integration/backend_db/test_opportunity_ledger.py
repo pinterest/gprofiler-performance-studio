@@ -37,6 +37,7 @@ from opportunity_support import (  # noqa: E402
     accept,
     finding,
     frozen,
+    lands,
     make_pipeline,
     resized,
     run_payload,
@@ -95,12 +96,16 @@ def test_an_opportunity_from_its_first_run_to_its_measured_outcome(pg_book):
     pipeline = make_pipeline(pg_book, ticket_client=jira)
 
     # A run comes in. Code recomputes every finding; one that does not match the evidence is dropped.
-    wrong = finding("g1-kv-cache", size={"kind": "upper_bound", "usd_per_year": 700_000, "basis": "guess"})
+    wrong = finding("g1-kv-cache")
+    wrong["size"]["if_it_applies"]["usd_per_year"] = 700_000  # the evidence gives $576,000
     correct = [f for f in frozen("result.json")["opportunities"] if f["id"] != "g1-kv-cache"]
     pipeline.ingest_run(run_payload(correct + [wrong]), "analyzer")
     statuses = {row["opportunity_id"]: row["status"] for row in pg_book.list()}
     assert statuses.pop("g1-kv-cache") == ledger.CHECK_FAILED
-    assert set(statuses.values()) == {ledger.CHECKED} and len(statuses) == 7
+    # Ten apply and go on. One waits for evidence and five were ruled out: those stay where they are.
+    assert statuses == {f["id"]: lands(f["id"]) for f in correct}
+    assert sorted(statuses.values()).count(ledger.CHECKED) == 10
+    assert sorted(statuses.values()).count(ledger.DOES_NOT_APPLY) == 5
 
     # The verifier answers, and at L0 everything waits for an expert.
     verify_all(pipeline)

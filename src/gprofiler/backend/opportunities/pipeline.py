@@ -271,6 +271,14 @@ class Pipeline:
                         "The latest evidence sizes this opportunity differently: "
                         f"{tickets.size_text(finding['size'])}, was {tickets.size_text(baseline)}."
                     )
+                    if finding["conclusion"] != contract.APPLIES:
+                        # Its factors no longer all hold. The finding's own words stay out of the
+                        # comment: they come from an analyzer, and the recompute check has not run yet.
+                        words = "no longer applies" if finding["conclusion"] == contract.DOES_NOT_APPLY else "is open"
+                        comment = (
+                            f"The latest evidence says this opportunity {words}: see its factors on the"
+                            f" opportunity page. It was {tickets.size_text(baseline)}."
+                        )
                     moved_by = {"from": baseline, "to": finding["size"], "change_pct": round(moved, 1)}
                     changed = Event(ledger.EV_SIZE_CHANGED, actor, run_id, {**moved_by, "ticket_comment": comment})
                 if self.book.update(finding["id"], {"last_seen_at": now}, changed, expected_status=status):
@@ -280,6 +288,11 @@ class Pipeline:
             # Decided: accepted, rejected, declined, fixed or measured. Raised again only if the size
             # moved enough since the decision; a fix that made it go away is undone by any return.
             if status in (ledger.FIXED, ledger.MEASURED):
+                if finding["conclusion"] == contract.DOES_NOT_APPLY:
+                    # Looked at again and there is nothing to do: that is what fixed means, so it stays fixed.
+                    if self.book.update(finding["id"], {"last_seen_at": now}, expected_status=status):
+                        return "unchanged"
+                    continue
                 baseline = (row.get("fix") or {}).get("size_after")
                 moved = 100.0 if baseline is None else ledger.size_change_pct(baseline, finding["size"])
                 name = ledger.EV_REOPENED
@@ -287,6 +300,10 @@ class Pipeline:
                 baseline = row["finding"]["size"]
                 moved = ledger.size_change_pct(baseline, finding["size"])
                 name = ledger.EV_RERAISED
+                if status != ledger.ACCEPTED and finding["conclusion"] != contract.APPLIES:
+                    # A person said no, and the newer finding does not say the rule applies, so there is
+                    # nothing to ask them again. An accepted one goes back: it must not get a ticket now.
+                    moved = 0.0
             if moved < threshold:
                 if self.book.update(finding["id"], {"last_seen_at": now}, expected_status=status):
                     return "unchanged"

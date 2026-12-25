@@ -42,14 +42,18 @@ import {
     actionsFor,
     actorLabel,
     CLAIM_LABELS,
+    conclusionLine,
     eventText,
     formatPercent,
     formatUsd,
     kindLabel,
     sizeOf,
+    statusLabel,
     WHEN_LABELS,
+    wouldBeOf,
 } from './opportunityLogic.mjs';
 import {
+    FactorState,
     fieldSx,
     MONO,
     Note,
@@ -108,7 +112,13 @@ const HowSure = ({ row }) => {
                         : ''}
                 </Typography>
             ) : (
-                check?.passed && <Typography sx={TEXT}>The verifier agent has not looked at it yet.</Typography>
+                check?.passed && (
+                    <Typography sx={TEXT}>
+                        {row.conclusion === 'applies'
+                            ? 'The verifier agent has not looked at it yet.'
+                            : 'Only a finding whose rule applies goes on to the verifier agent and to an expert.'}
+                    </Typography>
+                )
             )}
             {row.stand_in_profile && (
                 <Note severity='warning' sx={{ mt: 3, py: 0 }}>
@@ -131,6 +141,46 @@ const HowSure = ({ row }) => {
         </Box>
     );
 };
+
+// What else has to hold before the rule applies, and what the evidence says about each.
+const Factors = ({ row }) => (
+    <Box>
+        <Typography sx={{ ...TEXT, mb: 2 }}>{conclusionLine(row)}</Typography>
+        {row.factors.length > 0 && (
+            <Box sx={{ overflowX: 'auto' }}>
+                <Table size='small'>
+                    <TableHead>
+                        <TableRow>
+                            {['Factor', 'Answer', 'What the evidence says'].map((head) => (
+                                <TableCell key={head} sx={TH}>
+                                    {head}
+                                </TableCell>
+                            ))}
+                        </TableRow>
+                    </TableHead>
+                    <TableBody>
+                        {row.factors.map((factor) => (
+                            <TableRow key={factor.factor}>
+                                <TableCell sx={{ ...TD, minWidth: 180 }}>{factor.title}</TableCell>
+                                <TableCell sx={TD}>
+                                    <FactorState state={factor.state} />
+                                </TableCell>
+                                <TableCell sx={TD}>
+                                    {factor.basis}
+                                    {factor.state === 'not_checked' && factor.answered_by && (
+                                        <Typography sx={{ ...SMALL, color: 'text.secondary', mt: 1 }}>
+                                            Evidence that answers it: {factor.answered_by}
+                                        </Typography>
+                                    )}
+                                </TableCell>
+                            </TableRow>
+                        ))}
+                    </TableBody>
+                </Table>
+            </Box>
+        )}
+    </Box>
+);
 
 const Clusters = ({ clusters }) => {
     const names = Object.keys(clusters).filter((name) => clusters[name]);
@@ -235,7 +285,7 @@ const Siblings = ({ siblings, onOpen }) => (
                     {other.id}
                 </Link>
                 <Typography component='span' sx={{ ...SMALL, color: 'text.secondary', ml: 3 }}>
-                    {other.status.replace('_', ' ')}
+                    {statusLabel(other)}
                     {other.verdict ? `, verifier: ${other.verdict}` : ''}
                 </Typography>
                 <Typography sx={SMALL}>{other.finding}</Typography>
@@ -423,6 +473,8 @@ const Body = ({ data, prices, onOpen }) => {
     const { opportunity: row, rules, events, context } = data;
     const { finding } = row;
     const size = sizeOf(row, prices);
+    const wouldBe = wouldBeOf(row);
+    const factorTitle = Object.fromEntries((row.factors || []).map((factor) => [factor.factor, factor.title]));
     const links = [
         finding.blocked_by?.length > 0 && { label: 'Comes after', ids: finding.blocked_by },
         finding.unlocks?.length > 0 && { label: 'Unlocks', ids: finding.unlocks },
@@ -435,10 +487,19 @@ const Body = ({ data, prices, onOpen }) => {
             <Section title='What we ask'>
                 <Typography sx={TEXT}>{finding.ask}</Typography>
             </Section>
+            <Section title='Does the rule apply'>
+                <Factors row={row} />
+            </Section>
             <Section title='Size'>
                 <SizeText row={row} prices={prices} large />
                 {size.basis && <Typography sx={{ ...SMALL, color: 'text.secondary' }}>{size.basis}</Typography>}
                 {size.note && <Typography sx={{ ...SMALL, color: 'text.secondary' }}>{size.note}</Typography>}
+                {wouldBe && (
+                    <Typography sx={{ ...TEXT, mt: 2 }}>
+                        If its open factors turn out clear: {wouldBe.text.replace(/^Up to/, 'up to')}
+                        {wouldBe.basis ? ` (${wouldBe.basis})` : ''}. Shown here only: it is in no list and no total.
+                    </Typography>
+                )}
                 {finding.when && (
                     <Typography sx={{ ...TEXT, mt: 2 }}>
                         Hosts can come out: {(WHEN_LABELS[finding.when] || finding.when).toLowerCase()}.
@@ -519,6 +580,12 @@ const Body = ({ data, prices, onOpen }) => {
                         </Box>{' '}
                         {rule.title}
                         {rule.level ? ` · ${rule.status}, ${rule.level}` : ''}
+                        {rule.factors?.length > 0 && (
+                            <Box component='span' sx={{ color: 'text.secondary' }}>
+                                {' '}
+                                · factors: {rule.factors.map((name) => factorTitle[name] || name).join('; ')}
+                            </Box>
+                        )}
                     </Typography>
                 ))}
                 <Typography sx={{ ...SMALL, color: 'text.secondary', mt: 2 }}>

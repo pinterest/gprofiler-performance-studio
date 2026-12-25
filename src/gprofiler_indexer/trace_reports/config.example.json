@@ -47,7 +47,7 @@
     }
   },
   "evidence": {
-    "_comment": "evidence_bundle.py: the evidence file for the efficiency opportunity analyzers (docs/EVIDENCE_BUNDLE.md). surfaces: a surface is one backend request, named by service, cluster, op and tags, and its traces are a random draw of it; a client root draws page loads instead and names the request under entry. cluster_rewrites: cut a cluster tag that carries a replica set or a pod back to the cluster. aliases: a cluster's name in the profiler and in capacity data when it differs from its name in traces. untraced_callees: what a client span with no server span under it is (kind storage, outside, cluster for one of your own that does not trace, or own for a step inside the process that the tracer records as a client span). cost_categories: replaces the starter patterns of a category, null drops it. sources: where utilization, cost, autoscaler settings and owners come from, merged in order; a plugin adds source types for your own metrics and inventory systems and runs with everything the script can do.",
+    "_comment": "evidence_bundle.py: the evidence file for the efficiency opportunity analyzers (docs/EVIDENCE_BUNDLE.md). surfaces: a surface is one backend request, named by service, cluster, op and tags, and its traces are a random draw of it; a client root draws page loads instead and names the request under entry. cluster_rewrites: cut a cluster tag that carries a replica set or a pod back to the cluster. aliases: a cluster's name in the profiler and in capacity data when it differs from its name in traces. untraced_callees: what a client span with no server span under it is (kind storage, outside, cluster for one of your own that does not trace, or own for a step inside the process that the tracer records as a client span). cost_categories_add: your own frame patterns for a cost category, on top of the starter ones for open-source libraries; cost_categories replaces the starter patterns of a category instead, and null drops it. sources: where utilization, cost, autoscaler settings and owners come from, merged in order; a plugin adds source types for your own metrics and inventory systems and runs with everything the script can do. deep_dive_sources: read only by --deep-dive, and asked only for what each lists under answers and only about the clusters an analyzer's open findings name. event_loop_patterns: frames that run an event loop, when the starter ones for open-source runtimes miss yours.",
     "surfaces": [
       {"name": "home", "service": "api", "tags": {"http.path": "/v1/feeds/home/"}, "traces": 30},
       {"name": "checkout", "cluster": "checkout-prod", "op": "placeorder", "traces": 30},
@@ -66,10 +66,14 @@
       {"service": "^search-client$", "kind": "cluster", "callee": "search-prod"},
       {"name": "^com\\.example\\.", "kind": "own"}
     ],
-    "cost_categories": {"serde": ["com/fasterxml/jackson/", "com/google/protobuf/", "com/example/codec/"]},
+    "cost_categories_add": {"serde": ["com/example/codec/"], "compression": ["com/example/cache/Packed"]},
     "env_patterns": {"canary": "canary", "staging": "staging", "dev": "(^|-)dev(-|$)", "prod": "(^|-)prod(-|$)"},
     "plugins": [],
-    "sources": [{"type": "table", "path": "cluster-facts.example.json"}]
+    "sources": [{"type": "table", "path": "cluster-facts.example.json"}],
+    "deep_dive_sources": [
+      {"type": "table", "label": "asked of owners", "path": "cluster-facts.example.json",
+       "answers": ["disk_io", "network", "shard", "load_test", "compression_transfer", "call_dependencies"]}
+    ]
   },
   "reports": [
     {"id": "web-home-render", "label": "web: home render (end to end)", "root": "home_render",

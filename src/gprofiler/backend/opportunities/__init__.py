@@ -20,7 +20,7 @@ writes its result back:
 
     1 bundle builder   outside this package   one evidence file per run
     2 analyzers        outside this package   findings, through ``pipeline.ingest_run``
-    3 recompute check  ``recompute.py``       proposed -> checked | check_failed
+    3 recompute check  ``recompute.py``       proposed -> checked | not_concluded | does_not_apply | check_failed
     4 verifier agent   outside this package   checked -> verified, through ``pipeline.record_verification``
     5 confidence gate  ``gate.py``            verified -> gated (waits for an expert) | accepted | refuted
     6 ticket workflow  ``tickets.py``         accepted -> ticketed

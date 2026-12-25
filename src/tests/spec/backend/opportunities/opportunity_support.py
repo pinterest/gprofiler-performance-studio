@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from backend.opportunities import ledger, tickets
+from backend.opportunities import contract, ledger, tickets
 from backend.opportunities.pipeline import Pipeline
 from backend.opportunities.policy import parse_policy
 
@@ -35,6 +35,32 @@ FAMILY = "serving-headroom"
 def frozen(name: str) -> Any:
     with open(FROZEN / name) as f:
         return json.load(f)
+
+
+# What the factors of each frozen finding add up to, by hand from bundle.json. Every other finding applies.
+NOT_CONCLUDED = {
+    "g1-kv-cache",  # every host holds a shard, and the evidence does not say how many replicas are spare
+    "g2-feed-api-compression",  # nothing in the evidence says what its data would cost to move with less compression
+}
+DOES_NOT_APPLY = {
+    "g1-upload-spool",  # disks busy 55% of the time; 165% with the 66.7% of hosts its CPU could spare gone
+    "g2-ranker-compression",  # ranker takes 3% of the request, so the response does not wait on it
+    "g2-ranker-serde",
+    "g2-notif-worker-logging_metrics",  # 91% of its time on the path is spent waiting on the push provider
+    "g2-search-root-compression",  # $98,550 a year more to move the data, against $60,000 of CPU
+}
+
+
+def lands(finding_id: str) -> str:
+    """The status a correct frozen finding has once its numbers pass the check."""
+    if finding_id in NOT_CONCLUDED:
+        return ledger.NOT_CONCLUDED
+    return ledger.DOES_NOT_APPLY if finding_id in DOES_NOT_APPLY else ledger.CHECKED
+
+
+def applying() -> List[str]:
+    """The ids of the frozen findings whose rule applies: the ones that go on to be vetted."""
+    return [f["id"] for f in frozen("result.json")["opportunities"] if lands(f["id"]) == ledger.CHECKED]
 
 
 def policy_data(**overrides: Any) -> Dict[str, Any]:
@@ -148,7 +174,7 @@ def run_payload(
     if findings is not None:
         result = {"opportunities": findings, **result_extra}
     return {
-        "analyzer": {"family": FAMILY, "version": "0.1.0"},
+        "analyzer": {"family": FAMILY, "version": "0.2.0"},
         "scope": scope,
         "bundle": bundle if bundle is not None else frozen("bundle.json"),
         "result": result,
@@ -161,6 +187,36 @@ def finding(finding_id: str, **changes: Any) -> Dict[str, Any]:
     found = copy.deepcopy(found)
     found.update(changes)
     return found
+
+
+def answered(found: Dict[str, Any], **states: str) -> Dict[str, Any]:
+    """A finding with some of its factors answered differently, and the conclusion those answers add up to.
+
+    Its size and timing are left as they are, so a test that needs them to follow sets them itself.
+    """
+    changed = copy.deepcopy(found)
+    for factor in changed["factors"]:
+        if factor["factor"] in states:
+            factor["state"] = states.pop(factor["factor"])
+    changed["factors"] += [{"factor": name, "state": state, "basis": "said so"} for name, state in states.items()]
+    changed["conclusion"] = contract.conclusion_of(changed["factors"])
+    return changed
+
+
+def following(found: Dict[str, Any], **states: str) -> Dict[str, Any]:
+    """A finding with some factors answered differently, and the size and timing that follow from it.
+
+    Where the rule no longer applies it has no size. Where it is not concluded, the size it had is
+    the size it would have.
+    """
+    changed = answered(found, **states)
+    if changed["conclusion"] == contract.APPLIES:
+        return changed
+    size: Dict[str, Any] = {"kind": "not_sized", "usd_per_year": None, "basis": f"{changed['conclusion']}: see factors"}
+    if changed["conclusion"] == contract.NOT_CONCLUDED and found["size"]["kind"] != "not_sized":
+        size["if_it_applies"] = found["size"]
+    changed.update(size=size, when=None)
+    return changed
 
 
 def resized(bundle: Dict[str, Any], cluster: str, **utilization: Any) -> Dict[str, Any]:

@@ -16,13 +16,27 @@
      */
 }
 
-import { Box, Chip, MenuItem, Skeleton, TextField, Typography } from '@mui/material';
+import {
+    Box,
+    Chip,
+    Link,
+    MenuItem,
+    Skeleton,
+    Table,
+    TableBody,
+    TableCell,
+    TableContainer,
+    TableHead,
+    TableRow,
+    TextField,
+    Typography,
+} from '@mui/material';
 import { useRequest } from 'ahooks';
 import { useMemo, useState } from 'react';
 
 import KindRollup from './KindRollup';
 import { getView } from './opportunitiesApi';
-import { formatUsd, kindsOf, matchesFilters, runLine, totalsOf, WHEN_LABELS } from './opportunityLogic.mjs';
+import { factorLine, formatUsd, kindsOf, matchesFilters, runLine, totalsOf, WHEN_LABELS } from './opportunityLogic.mjs';
 import { fieldSx, Note, SMALL } from './opportunityParts';
 import OpportunityTable from './OpportunityTable';
 
@@ -84,8 +98,59 @@ const TotalCard = ({ title, bucket, draft = false, timing = true, children }) =>
     </Box>
 );
 
+const HEAD = { fontSize: 12, fontWeight: 600, color: 'text.secondary', whiteSpace: 'nowrap', py: 3 };
+const CELL = { ...SMALL, verticalAlign: 'top', py: 3 };
+
+// Which factors hold the findings of a list, most findings first, and for the open ones what to fetch.
+const FactorSummary = ({ entries, countHead, evidenceHead }) => (
+    <TableContainer sx={{ backgroundColor: 'white.main', borderRadius: 1, boxShadow: 1, mt: 3, mb: 4 }}>
+        <Table size='small'>
+            <TableHead>
+                <TableRow>
+                    <TableCell sx={HEAD}>Factor</TableCell>
+                    <TableCell sx={HEAD}>{countHead}</TableCell>
+                    {evidenceHead && <TableCell sx={HEAD}>{evidenceHead}</TableCell>}
+                </TableRow>
+            </TableHead>
+            <TableBody>
+                {entries.map((entry) => (
+                    <TableRow key={entry.factor}>
+                        <TableCell sx={{ ...CELL, fontWeight: 600 }}>{entry.title}</TableCell>
+                        <TableCell sx={{ ...CELL, whiteSpace: 'nowrap' }}>{factorLine(entry)}</TableCell>
+                        {evidenceHead && (
+                            <TableCell sx={{ ...CELL, color: 'text.secondary' }}>{entry.answered_by || '—'}</TableCell>
+                        )}
+                    </TableRow>
+                ))}
+            </TableBody>
+        </Table>
+    </TableContainer>
+);
+
+// Findings that are not opportunities, kept apart from the ones that are: no dollars, in no total.
+const AsideList = ({ title, intro, all, shown, startOpen, children }) => {
+    const [open, setOpen] = useState(startOpen);
+    if (!all) return null;
+    return (
+        <Box sx={{ mt: 8 }}>
+            <Box sx={{ display: 'flex', alignItems: 'baseline', gap: 3 }}>
+                <Typography sx={{ fontSize: 12, fontWeight: 600, letterSpacing: 0.6, color: 'text.secondary' }}>
+                    {title.toUpperCase()} · {shown === all ? all : `${shown} OF ${all}`}
+                </Typography>
+                <Link component='button' onClick={() => setOpen(!open)} aria-expanded={open} sx={SMALL}>
+                    {open ? 'Hide' : 'Show'}
+                </Link>
+            </Box>
+            <Typography sx={{ ...SMALL, color: 'text.secondary', maxWidth: 980, mt: 1 }}>{intro}</Typography>
+            {open && children}
+        </Box>
+    );
+};
+
 const alsoInLedger = (byStatus) => {
     const parts = [
+        byStatus.not_concluded && `${byStatus.not_concluded} not concluded`,
+        byStatus.does_not_apply && `${byStatus.does_not_apply} that do not apply (both listed below)`,
         byStatus.checked && `${byStatus.checked} waiting for the verifier`,
         byStatus.declined && `${byStatus.declined} declined by owners`,
         byStatus.rejected && `${byStatus.rejected} rejected by experts`,
@@ -107,10 +172,21 @@ const ProgramReviewView = ({ prices, onOpen, selectedId, version }) => {
     const { data, error } = useRequest(() => getView('program_review'), { refreshDeps: [version] });
     const [filters, setFilters] = useState({ search: '', owner: '', stage: '', kind: '' });
     const rows = useMemo(() => data?.rows || [], [data]);
+    const open = useMemo(() => data?.not_concluded?.rows || [], [data]);
+    const ruledOut = useMemo(() => data?.does_not_apply?.rows || [], [data]);
     const totals = useMemo(() => totalsOf(rows, prices), [rows, prices]);
-    const kinds = useMemo(() => kindsOf(rows, prices), [rows, prices]);
-    const owners = useMemo(() => [...new Set(rows.map((row) => row.owner))].sort(), [rows]);
+    // The roll-up counts the open and ruled-out findings on their kind's line; they add to no dollars.
+    const kinds = useMemo(() => kindsOf([...rows, ...open, ...ruledOut], prices), [rows, open, ruledOut, prices]);
+    const owners = useMemo(
+        () => [...new Set([...rows, ...open, ...ruledOut].map((row) => row.owner))].sort(),
+        [rows, open, ruledOut]
+    );
     const shown = useMemo(() => rows.filter((row) => matchesFilters(row, filters)), [rows, filters]);
+    // The stage filter is about opportunities. Search, owner and kind narrow the other two lists too.
+    const [shownOpen, shownRuledOut] = useMemo(() => {
+        const aside = { ...filters, stage: '' };
+        return [open, ruledOut].map((list) => list.filter((row) => matchesFilters(row, aside)));
+    }, [open, ruledOut, filters]);
     const selectedKind = kinds.flatMap((group) => [group, ...group.lines]).find((k) => k.key === filters.kind);
 
     if (error) return <Note severity='error'>Could not load the opportunities: {error.message}</Note>;
@@ -229,6 +305,52 @@ const ProgramReviewView = ({ prices, onOpen, selectedId, version }) => {
                 selectedId={selectedId}
                 empty={rows.length ? 'Nothing matches these filters.' : 'No opportunity has passed the checks yet.'}
             />
+
+            <AsideList
+                title='Not concluded'
+                all={open.length}
+                shown={shownOpen.length}
+                startOpen
+                intro={
+                    'The evidence meets a rule here, and does not answer every factor the rule names, such as whether ' +
+                    'the disks keep up with fewer hosts. Nothing is concluded until it does: these have no size, ' +
+                    'are in no total, and get no ticket. The ones that would be largest come first.'
+                }>
+                <FactorSummary
+                    entries={data.not_concluded.waiting_on}
+                    countHead='Waiting on it'
+                    evidenceHead='Evidence that answers it'
+                />
+                <OpportunityTable
+                    rows={shownOpen}
+                    variant='open'
+                    prices={prices}
+                    onOpen={onOpen}
+                    selectedId={selectedId}
+                    empty='Nothing here matches these filters.'
+                />
+            </AsideList>
+
+            <AsideList
+                title='Looked at, does not apply'
+                all={ruledOut.length}
+                shown={shownRuledOut.length}
+                startOpen={false}
+                intro={
+                    'The evidence meets a rule here, and a factor rules it out: the disks would not keep up, the ' +
+                    'CPU is off the request path, the data would cost more to move than the CPU saves. Kept so it ' +
+                    'is known to have been looked at. No dollars, and nothing to do while the reason holds.'
+                }>
+                <FactorSummary entries={data.does_not_apply.blocked_by} countHead='Ruled out by it' />
+                <OpportunityTable
+                    rows={shownRuledOut}
+                    variant='ruledOut'
+                    prices={prices}
+                    onOpen={onOpen}
+                    selectedId={selectedId}
+                    empty='Nothing here matches these filters.'
+                />
+            </AsideList>
         </Box>
     );
 };

@@ -1,7 +1,7 @@
 {
   "family": "serving-headroom",
-  "version": "0.1.0",
-  "description": "Rule index of the serving headroom analyzers. Efficiency experts own the thresholds. Whether a rule is vetted, and how far it may go, is set in the policy file, not here.",
+  "version": "0.2.0",
+  "description": "Rule index of the serving headroom analyzers. Efficiency experts own the thresholds and the factors. A rule's thresholds pick the candidates; its factors are what else has to hold before the rule applies to a cluster, and every finding answers each one from the evidence file: clear, blocks or not_checked. Whether a rule is vetted, and how far it may go, is set in the policy file, not here.",
   "recompute": {
     "usd_tolerance": 1,
     "ms_tolerance": 0.05
@@ -24,33 +24,105 @@
     "crypto": "TLS and crypto",
     "logging_metrics": "Logging and metrics"
   },
+  "factors": {
+    "cpu_under_target": {
+      "title": "CPU is under its target",
+      "answered_by": "utilization.cpu_avg_pct and utilization.cpu_p95_pct",
+      "needs": "utilization"
+    },
+    "memory": {
+      "title": "Memory leaves room for fewer hosts",
+      "answered_by": "utilization.mem_p95_pct",
+      "needs": "utilization"
+    },
+    "disk_space": {
+      "title": "Disk space leaves room for fewer hosts",
+      "answered_by": "utilization.disk_p95_pct",
+      "needs": "utilization"
+    },
+    "disk_io": {
+      "title": "Disk I/O keeps up with fewer hosts",
+      "answered_by": "utilization.disk_busy_p95_pct: share of the time the busiest data disk is busy, p95",
+      "needs": "disk_io"
+    },
+    "network": {
+      "title": "The network keeps up with fewer hosts",
+      "answered_by": "utilization.network_p95_pct: share of the host's network limit in use, p95",
+      "needs": "network"
+    },
+    "shard": {
+      "title": "Hosts hold no shard, or hold spare replicas",
+      "answered_by": "utilization.holds_shard, and utilization.spare_replica_pct where they do: the share of the hosts that are replicas the data does not need",
+      "needs": "shard"
+    },
+    "own_work": {
+      "title": "Its own work would not queue",
+      "answered_by": "profile.event_loop_cpu_pct, profile.event_loop_app_cpu_pct and profile.event_loop_unresolved_pct",
+      "needs": "event_loop"
+    },
+    "callers_latency": {
+      "title": "Its callers' latency holds under more load",
+      "answered_by": "load_test.cpu_pct_held: the highest CPU at which latency and success rate held",
+      "needs": "load_test"
+    },
+    "critical_path": {
+      "title": "The CPU is on the request path",
+      "answered_by": "traced, path_share_pct and outside_wait_pct",
+      "needs": "traces"
+    },
+    "transfer_cost": {
+      "title": "Less compression costs less than it saves",
+      "answered_by": "tradeoffs.compression: compressed_gb_per_day, ratio and usd_per_gb",
+      "needs": "compression_transfer"
+    },
+    "rounds_independent": {
+      "title": "No round needs an earlier round's result",
+      "answered_by": "calls[].rounds_depend",
+      "needs": "call_dependencies"
+    }
+  },
+  "cost_category_factors": {
+    "compression": ["transfer_cost"]
+  },
   "rules": {
     "G1.1": {"title": "Off the path", "thresholds": {"max_path_share_pct": 5}},
     "G1.2": {"title": "Waiting on an outside party", "thresholds": {"min_outside_wait_pct": 80}},
-    "G1.3": {"title": "Own work must not queue", "thresholds": {"min_event_loop_app_cpu_pct": 40}},
-    "G1.4": {"title": "Hosts must be freeable", "thresholds": {"max_mem_p95_pct": 90, "max_disk_p95_pct": 90}},
+    "G1.3": {"title": "Own work must not queue", "thresholds": {"min_event_loop_app_cpu_pct": 40}, "factors": ["own_work"]},
+    "G1.4": {
+      "title": "Hosts must be freeable",
+      "thresholds": {"max_mem_p95_pct": 90, "max_disk_p95_pct": 90, "max_disk_busy_p95_pct": 80, "max_network_p95_pct": 80},
+      "factors": ["memory", "disk_space", "disk_io", "network", "shard"]
+    },
     "G1.5": {
       "title": "Why it runs cold, and the lever",
       "thresholds": {"floor_binds_min_over_max_pct": 90, "min_scale_down_gap_pct": 10, "step_pct_low": 5, "step_pct_high": 10}
     },
-    "G1.6": {"title": "Size and timing", "thresholds": {"target_cpu_avg_pct": 60, "target_cpu_p95_pct": 75}},
+    "G1.6": {"title": "Size and timing", "thresholds": {"target_cpu_avg_pct": 60, "target_cpu_p95_pct": 75}, "factors": ["cpu_under_target"]},
     "G2.1": {"title": "Where latency breaks under load", "thresholds": {}},
-    "G2.2": {"title": "CPU by cost category", "thresholds": {"min_category_cpu_pct": 2, "min_hot_frame_self_pct": 5}},
+    "G2.2": {
+      "title": "CPU by cost category",
+      "thresholds": {"min_category_cpu_pct": 2, "min_hot_frame_self_pct": 5},
+      "factors": ["critical_path"]
+    },
     "G2.3": {"title": "Event loops and blocking calls", "thresholds": {"min_event_loop_app_cpu_pct": 40}},
     "G2.4": {"title": "Fleet behavior", "thresholds": {"fresh_host_minutes": 60, "min_hot_minutes_from_fresh_hosts_pct": 50}},
     "G2.5": {"title": "Scale-down threshold set too low", "thresholds": {"min_gap_below_knee_pct": 10}},
     "G2.6": {"title": "Native-code patterns", "thresholds": {"min_native_frame_cpu_pct": 1}},
-    "G2.7": {"title": "Size", "thresholds": {}},
-    "G3.1": {"title": "Serial rounds of the same call", "thresholds": {"min_serial_rounds": 2, "min_path_share_pct": 1}},
+    "G2.7": {"title": "Size", "thresholds": {}, "factors": ["cpu_under_target"]},
+    "G3.1": {
+      "title": "Serial rounds of the same call",
+      "thresholds": {"min_serial_rounds": 2, "min_path_share_pct": 1},
+      "factors": ["rounds_independent"]
+    },
     "G3.2": {"title": "Many small calls side by side", "thresholds": {"min_calls_per_request": 5}},
-    "G3.3": {"title": "Storage rounds inside a callee", "thresholds": {"min_serial_rounds": 2}},
+    "G3.3": {"title": "Storage rounds inside a callee", "thresholds": {"min_serial_rounds": 2}, "factors": ["rounds_independent"]},
     "G3.4": {"title": "Time lost on the caller's side of a call", "thresholds": {"min_client_over_server_ratio": 3}},
     "G3.5": {"title": "Cache format and proxy cost", "thresholds": {"min_cache_read_cpu_pct": 5}},
     "G3.6": {"title": "Fetching more than is used", "thresholds": {}},
     "G3.7": {"title": "Callee has no usable profile", "thresholds": {"min_callee_path_share_pct": 2}},
     "G4.1": {"title": "Tracing gap", "thresholds": {}},
     "G4.2": {"title": "Memory holds the hosts", "thresholds": {}},
-    "G4.3": {"title": "Tiers that hold no shard", "thresholds": {}},
+    "G4.3": {"title": "Tiers that hold no shard", "thresholds": {}, "factors": ["callers_latency"]},
     "G4.4": {"title": "Idle or draining hosts", "thresholds": {"idle_cpu_avg_pct": 5, "idle_weeks": 2}},
     "G4.5": {"title": "Report the size, do not count it", "thresholds": {}}
   }

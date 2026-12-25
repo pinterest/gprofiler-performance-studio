@@ -7,7 +7,7 @@
 -- them to the owning project (see docs/EFFICIENCY_OPPORTUNITIES.md). Each station reads rows in one
 -- status and writes its result back, so the tables hold plain state and no station logic.
 --
--- Safe to re-run: every statement is IF NOT EXISTS.
+-- Safe to re-run: every statement is IF NOT EXISTS, and the list of statuses is dropped and added again.
 --
 
 -- One analysis run: the evidence file every analyzer read, and the findings they reported from it.
@@ -45,9 +45,7 @@ CREATE TABLE IF NOT EXISTS EfficiencyOpportunities (
     finding jsonb NOT NULL,
     size_kind text NOT NULL,
     usd_per_year bigint NULL,
-    status text NOT NULL CHECK (status IN (
-        'proposed', 'check_failed', 'checked', 'verified', 'refuted', 'gated', 'accepted',
-        'rejected', 'ticketed', 'declined', 'fixed', 'measured', 'withdrawn')),
+    status text NOT NULL,      -- one of the statuses listed under the table
     first_run_id uuid NOT NULL,
     last_run_id uuid NOT NULL,
     first_seen_at timestamp NOT NULL,
@@ -66,6 +64,13 @@ CREATE TABLE IF NOT EXISTS EfficiencyOpportunities (
     created_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- The statuses a row can be in. A statement of its own, so a database made before a status was
+-- added gets the new list when this file runs again.
+ALTER TABLE EfficiencyOpportunities DROP CONSTRAINT IF EXISTS efficiencyopportunities_status_check;
+ALTER TABLE EfficiencyOpportunities ADD CONSTRAINT efficiencyopportunities_status_check CHECK (status IN (
+    'proposed', 'check_failed', 'checked', 'not_concluded', 'does_not_apply', 'verified', 'refuted',
+    'gated', 'accepted', 'rejected', 'ticketed', 'declined', 'fixed', 'measured', 'withdrawn'));
 
 CREATE INDEX IF NOT EXISTS idx_efficiencyopportunities_status ON EfficiencyOpportunities (status);
 CREATE INDEX IF NOT EXISTS idx_efficiencyopportunities_owner ON EfficiencyOpportunities (owner);

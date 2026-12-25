@@ -11,19 +11,24 @@ import { describe, it } from 'node:test';
 
 import {
     actionsFor,
+    blockingFactorsOf,
     cleanPrices,
+    conclusionLine,
     errorMessage,
+    factorLine,
     eventText,
     impliedHourlyPrice,
     instanceTypesOf,
     kindsOf,
     matchesFilters,
+    openFactorsOf,
     reprice,
     runLine,
     safeHref,
     sizeOf,
     statusLabel,
     totalsOf,
+    wouldBeOf,
 } from './opportunityLogic.mjs';
 
 const row = (id, stage, status, sizeKind, usd, pricing, extra = {}) => ({
@@ -64,6 +69,14 @@ const KV_CACHE = row('g1-kv-cache', 'draft', 'gated', 'upper_bound', 576000, {
 const DECLINED = row('g2-search-root', 'closed', 'declined', 'counted', 208000, {});
 const DEMO = [NOTIF, FEED_API, RANKER, KV_CACHE, FEATURE_STORE, DECLINED];
 
+// What two of the clusters spend on serialization: 21% of feed-api's cost and 3% of ranker's. Upper bounds.
+const FEED_SERDE = row('g2-feed-api-serde', 'draft', 'gated', 'upper_bound', 504000, FEED_API.pricing, {
+    clusters: ['feed-api'],
+});
+const RANKER_SERDE = row('g2-ranker-serde', 'draft', 'gated', 'upper_bound', 45000, RANKER.pricing, {
+    clusters: ['ranker'],
+});
+
 // The same rows with what kind of opportunity each is, as the backend sends it.
 const kind = (group, rule, ruleTitle, category = null, categoryTitle = null) => ({
     group,
@@ -74,14 +87,200 @@ const kind = (group, rule, ruleTitle, category = null, categoryTitle = null) => 
 });
 const HOTTER = { group_title: 'Can run hotter' };
 const LATENCY = { group_title: 'Latency first' };
+const SERDE = kind('G2', 'G2.2', 'CPU by cost category', 'serde', 'Serialization');
 const DEMO_KINDS = [
     { ...NOTIF, ...HOTTER, kind: kind('G1', 'G1.2', 'Waiting on an outside party') },
-    { ...FEED_API, ...LATENCY, kind: kind('G2', 'G2.2', 'CPU by cost category', 'serde', 'Serialization') },
+    { ...FEED_API, ...LATENCY, kind: kind('G2', 'G2.1', 'Where latency breaks under load') },
+    { ...RANKER_SERDE, ...LATENCY, kind: SERDE },
+    { ...FEED_SERDE, ...LATENCY, kind: SERDE },
     { ...RANKER, ...HOTTER, kind: kind('G1', 'G1.1', 'Off the path') },
     { ...KV_CACHE, ...HOTTER, kind: kind('G1', 'G1.1', 'Off the path') },
     { ...FEATURE_STORE, group_title: 'Downstream calls', kind: kind('G3', 'G3.1', 'Serial rounds of the same call') },
     { ...DECLINED, ...LATENCY, kind: kind('G2', 'G2.1', 'Where latency breaks under load') },
 ];
+
+// Findings that passed the check and are not opportunities, as the backend sends them: no size of their own.
+const factor = (name, title, state, basis, answeredBy = null) => ({
+    factor: name,
+    title,
+    state,
+    basis,
+    answered_by: answeredBy,
+});
+const MEMORY = factor('memory', 'Memory leaves room for fewer hosts', 'clear', 'memory at 70% p95, limit 90%');
+// Every host of kv-cache holds a shard, and nothing says how many are spare replicas.
+const KV_OPEN = row('g1-kv-cache', 'not_concluded', 'not_concluded', 'not_sized', null, KV_CACHE.pricing, {
+    ...HOTTER,
+    kind: kind('G1', 'G1.1', 'Off the path'),
+    conclusion: 'not_concluded',
+    factors: [
+        MEMORY,
+        factor(
+            'shard',
+            'Hosts hold no shard, or hold spare replicas',
+            'not_checked',
+            'each host holds a shard, and the evidence does not say how many are spare',
+            'utilization.spare_replica_pct'
+        ),
+    ],
+    if_it_applies: { kind: 'upper_bound', usd_per_year: 576000, basis: '72% by CPU, if replicas could go' },
+});
+// upload-spool runs cold, and its disks would be busy 165% of the time with the hosts its CPU could spare gone.
+const SPOOL_RULED_OUT = row(
+    'g1-upload-spool',
+    'does_not_apply',
+    'does_not_apply',
+    'not_sized',
+    null,
+    {},
+    {
+        ...HOTTER,
+        kind: kind('G1', 'G1.1', 'Off the path'),
+        conclusion: 'does_not_apply',
+        factors: [
+            MEMORY,
+            factor(
+                'disk_io',
+                'Disk I/O keeps up with fewer hosts',
+                'blocks',
+                'disk I/O at 55% p95, 165% with 67% fewer hosts'
+            ),
+        ],
+        if_it_applies: null,
+    }
+);
+// ranker's compression is off the request path: the only finding of its kind, and it is ruled out.
+const RANKER_COMPRESSION = row(
+    'g2-ranker-compression',
+    'does_not_apply',
+    'does_not_apply',
+    'not_sized',
+    null,
+    {},
+    {
+        ...LATENCY,
+        clusters: ['ranker'],
+        kind: kind('G2', 'G2.2', 'CPU by cost category', 'compression', 'Compression'),
+        conclusion: 'does_not_apply',
+        factors: [factor('critical_path', 'The CPU is on the request path', 'blocks', 'it takes 3% of the request')],
+    }
+);
+const ASIDE = [KV_OPEN, SPOOL_RULED_OUT, RANKER_COMPRESSION];
+
+describe('findings that are not opportunities', () => {
+    it('shows no size for a finding that is not concluded or does not apply, whatever prices the reader has', () => {
+        const read = (r) => {
+            const { text, added, qualifier, usd, repriced } = sizeOf(r, { 'r7g.4xlarge': 0.5 });
+            return { text, added, qualifier, usd, repriced };
+        };
+        assert.deepEqual(read(KV_OPEN), {
+            text: 'Not concluded',
+            added: false,
+            qualifier: 'No size until its factors are checked',
+            usd: null,
+            repriced: false,
+        });
+        assert.deepEqual(read(SPOOL_RULED_OUT), {
+            text: 'Does not apply',
+            added: false,
+            qualifier: null,
+            usd: null,
+            repriced: false,
+        });
+    });
+
+    it('keeps what an open finding would be worth for that finding alone, marked as what it is', () => {
+        assert.deepEqual(wouldBeOf(KV_OPEN), {
+            text: 'Up to $576,000 a year',
+            basis: '72% by CPU, if replicas could go',
+        });
+        assert.equal(wouldBeOf(SPOOL_RULED_OUT), null);
+        assert.equal(wouldBeOf(RANKER), null);
+        // A finding that applies has its size, even if an old would-be figure were still attached.
+        assert.equal(wouldBeOf({ ...RANKER, conclusion: 'applies', if_it_applies: KV_OPEN.if_it_applies }), null);
+    });
+
+    it('adds them to no total', () => {
+        assert.deepEqual(totalsOf([...DEMO, ...ASIDE]), totalsOf(DEMO));
+    });
+
+    it('counts them on the line of their kind, with no dollars', () => {
+        const kinds = kindsOf([...DEMO_KINDS, ...ASIDE]);
+        const before = kindsOf(DEMO_KINDS);
+        const [hotter, latency] = kinds;
+        // Can run hotter: kv-cache waits for evidence, upload-spool was ruled out. Both are off the path.
+        assert.deepEqual([hotter.open, hotter.ruledOut], [1, 1]);
+        assert.deepEqual(
+            [hotter.lines[0].label, hotter.lines[0].open, hotter.lines[0].ruledOut],
+            ['Off the path', 1, 1]
+        );
+        // Compression has no opportunity at all: its line is there so a reader sees the kind was looked at.
+        const compression = latency.lines.find((line) => line.key === 'G2|G2.2|compression');
+        assert.deepEqual(compression, {
+            key: 'G2|G2.2|compression',
+            label: 'CPU by cost category · Compression',
+            services: 0,
+            count: 0,
+            notAdded: 0,
+            draft: 0,
+            vetted: 0,
+            done: 0,
+            upTo: { draft: 0, vetted: 0, done: 0 },
+            open: 0,
+            ruledOut: 1,
+        });
+        // Every dollar and every count of opportunities is what it was without them.
+        const money = (list) => list.map((k) => [k.count, k.services, k.draft, k.vetted, k.done, k.upTo]);
+        assert.deepEqual(money(kinds), money(before));
+    });
+
+    it('names the factors that hold a finding where it is', () => {
+        assert.deepEqual(
+            openFactorsOf(KV_OPEN).map((f) => [f.factor, f.answered_by]),
+            [['shard', 'utilization.spare_replica_pct']]
+        );
+        assert.deepEqual(
+            blockingFactorsOf(SPOOL_RULED_OUT).map((f) => f.factor),
+            ['disk_io']
+        );
+        assert.deepEqual(
+            [openFactorsOf(SPOOL_RULED_OUT), blockingFactorsOf(KV_OPEN), openFactorsOf(RANKER)],
+            [[], [], []]
+        );
+    });
+
+    it('says in a sentence what the factors add up to', () => {
+        assert.equal(
+            conclusionLine(KV_OPEN),
+            '1 of 2 factors not checked: the evidence does not answer it, so nothing is concluded and no size is counted.'
+        );
+        assert.equal(conclusionLine(SPOOL_RULED_OUT), '1 of 2 factors rules it out, so the rule does not apply here.');
+        assert.equal(
+            conclusionLine({ conclusion: 'applies', factors: [MEMORY, MEMORY] }),
+            'All 2 factors of its rules are clear, so the rule applies.'
+        );
+        assert.equal(
+            conclusionLine({ conclusion: 'applies', factors: [MEMORY] }),
+            'The one factor of its rules is clear, so the rule applies.'
+        );
+        assert.equal(
+            conclusionLine({ conclusion: 'applies', factors: [] }),
+            'Its rules name no other factor to check.'
+        );
+        assert.equal(factorLine({ findings: 3, clusters: 2 }), '3 findings on 2 clusters');
+        assert.equal(factorLine({ findings: 1, clusters: 1 }), '1 finding on 1 cluster');
+    });
+
+    it('offers no action on them: nothing to vet, rank or decline', () => {
+        ASIDE.forEach((r) => {
+            ['program_review', 'vetting', 'my_services'].forEach((view) => {
+                assert.deepEqual(actionsFor(r, {}, view), { vet: false, prioritize: false, decline: false }, r.id);
+            });
+        });
+        assert.equal(statusLabel(KV_OPEN), 'Waiting for evidence');
+        assert.equal(statusLabel(SPOOL_RULED_OUT), 'Looked at, nothing to do');
+    });
+});
 
 describe('reprice', () => {
     it('moves a saving in proportion to what the cluster costs at the reader price', () => {
@@ -202,6 +401,9 @@ describe('kindsOf', () => {
             draft: 240000,
             vetted: 0,
             done: 900000,
+            upTo: { draft: 576000, vetted: 0, done: 0 }, // kv-cache: hosts that hold a shard
+            open: 0,
+            ruledOut: 0,
         });
         // Under it, the rule each finding rests on, largest first: off the path is ranker and kv-cache.
         assert.deepEqual(lines, [
@@ -214,6 +416,9 @@ describe('kindsOf', () => {
                 draft: 0,
                 vetted: 0,
                 done: 900000,
+                upTo: { draft: 576000, vetted: 0, done: 0 },
+                open: 0,
+                ruledOut: 0,
             },
             {
                 key: 'G1|G1.2|',
@@ -224,26 +429,52 @@ describe('kindsOf', () => {
                 draft: 240000,
                 vetted: 0,
                 done: 0,
+                upTo: { draft: 0, vetted: 0, done: 0 },
+                open: 0,
+                ruledOut: 0,
             },
         ]);
     });
 
-    it('names the cost category next to the rule, and leaves closed rows out', () => {
+    it('sums a cost category across services as an upper bound, beside the counted dollars and never in them', () => {
         const latency = kindsOf(DEMO_KINDS)[1];
-        // feed-api vetted $1,312,000 under serde; the declined search-root finding ($208,000) is in no kind.
+        // The headroom of feed-api is vetted and counted. Serialization is $504,000 of feed-api and $45,000 of
+        // ranker: one line, two services. The declined search-root finding ($208,000) is in no kind.
         assert.deepEqual(latency.lines, [
             {
-                key: 'G2|G2.2|serde',
-                label: 'CPU by cost category · Serialization',
+                key: 'G2|G2.1|',
+                label: 'Where latency breaks under load',
                 services: 1,
                 count: 1,
                 notAdded: 0,
                 draft: 0,
                 vetted: 1312000,
                 done: 0,
+                upTo: { draft: 0, vetted: 0, done: 0 },
+                open: 0,
+                ruledOut: 0,
+            },
+            {
+                key: 'G2|G2.2|serde',
+                label: 'CPU by cost category · Serialization',
+                services: 2,
+                count: 2,
+                notAdded: 2,
+                draft: 0,
+                vetted: 0,
+                done: 0,
+                upTo: { draft: 549000, vetted: 0, done: 0 },
+                open: 0,
+                ruledOut: 0,
             },
         ]);
-        assert.equal(latency.vetted, 1312000);
+        assert.deepEqual([latency.vetted, latency.draft, latency.upTo.draft], [1312000, 0, 549000]);
+    });
+
+    it('moves an upper bound with the reader prices, like any dollar size', () => {
+        // feed-api: 400 hosts x $0.50 x 8,760 h = $1,752,000 a year against $2,400,000; 21% of it is $367,920.
+        const latency = kindsOf(DEMO_KINDS, { 'c7g.4xlarge': 0.5 })[1];
+        assert.equal(latency.lines[1].upTo.draft, 367920 + 45000);
     });
 
     it('adds up to the totals of each stage, with the reader prices too', () => {
@@ -401,6 +632,40 @@ describe('what a reader is told', () => {
             '10 findings from 7 clusters · 2 dropped by the check (analyzer error rate 20%) · 1 of 8 refuted by the verifier · 7 sent to an expert'
         );
     });
+
+    it('says in the run line what the factors of the checked findings added up to', () => {
+        const run = {
+            received: 17,
+            clusters_covered: 8,
+            malformed: 0,
+            check_failed: 0,
+            analyzer_error_rate: 0,
+            applies: 10,
+            not_concluded: 2,
+            does_not_apply: 5,
+            verified: 0,
+            refuted: 0,
+            to_expert: 0,
+            cleared_for_ticket: 0,
+            withdrawn: 0,
+        };
+        assert.equal(
+            runLine(run),
+            '17 findings from 8 clusters · 0 dropped by the check (analyzer error rate 0%) · 10 apply, 2 not concluded, 5 do not apply · 0 of 0 refuted by the verifier · 0 sent to an expert'
+        );
+        assert.match(
+            runLine({ ...run, applies: 1, does_not_apply: 1 }),
+            /1 applies, 2 not concluded, 1 does not apply/
+        );
+    });
+
+    it('says in the history where a finding went after the check', () => {
+        const checked = (conclusion) => eventText({ event: 'checked', detail: { conclusion } });
+        assert.equal(checked('applies'), 'Passed the recompute check');
+        assert.equal(checked(undefined), 'Passed the recompute check');
+        assert.match(checked('not_concluded'), /not checked, so it waits for evidence/);
+        assert.match(checked('does_not_apply'), /rules it out, so there is nothing to do/);
+    });
 });
 
 describe('matchesFilters', () => {
@@ -415,7 +680,7 @@ describe('matchesFilters', () => {
         const shown = (kind) => DEMO_KINDS.filter((r) => matchesFilters(r, { kind })).map((r) => r.id);
         assert.deepEqual(shown('G1'), ['g1-notif-worker', 'g1-ranker', 'g1-kv-cache']);
         assert.deepEqual(shown('G1|G1.1|'), ['g1-ranker', 'g1-kv-cache']);
-        assert.deepEqual(shown('G2|G2.2|serde'), ['g2-feed-api']);
+        assert.deepEqual(shown('G2|G2.2|serde'), ['g2-ranker-serde', 'g2-feed-api-serde']);
     });
 
     it('narrows by owner and by stage', () => {

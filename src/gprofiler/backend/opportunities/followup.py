@@ -16,8 +16,8 @@
 """Stations 7 and 8: what happened after the ticket closed.
 
 The fix check (station 7) waits for the first analysis run made after a ticket closed that covers
-the same cluster, and reads it: the finding is gone (resolved), smaller (partly resolved), or still
-there (still open). The outcome measure (station 8) then compares the evidence before the ticket
+the same cluster, and reads it: the finding is gone or no longer applies (resolved), smaller
+(partly resolved), or still there (still open). The outcome measure (station 8) then compares the evidence before the ticket
 with the evidence after the fix, and writes the realized size next to the predicted one.
 
 Neither station asks anyone whether the fix worked. They read fresh evidence.
@@ -109,6 +109,11 @@ def run_fix_check(book: ledger.Ledger, policy: Policy, now: datetime) -> Dict[st
             fix["size_after"] = again["size"]
             if not check["passed"]:
                 fix.update(result=STILL_OPEN, note="a later run reports it, and its numbers did not pass the check")
+            elif again["conclusion"] == contract.DOES_NOT_APPLY:
+                # The later evidence blocks the rule: there is nothing left to do, which is what a fix leaves behind.
+                fix.update(result=RESOLVED, note=f"a later run looked again: {again['size'].get('basis') or ''}"[:600])
+            elif again["conclusion"] == contract.NOT_CONCLUDED:
+                fix.update(result=STILL_OPEN, note="a later run reports it, and its evidence leaves a factor open")
             elif _shrunk_enough(size_before, again["size"], policy.reraise_size_change_pct):
                 fix.update(result=PARTLY_RESOLVED)
             else:

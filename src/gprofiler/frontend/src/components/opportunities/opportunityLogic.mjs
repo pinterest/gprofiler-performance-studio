@@ -36,12 +36,16 @@ export const STAGE_LABELS = {
     done: 'Fixed',
     closed: 'Closed',
     dropped: 'Dropped',
+    not_concluded: 'Not concluded',
+    does_not_apply: 'Does not apply',
 };
 
 const STATUS_LABELS = {
     proposed: 'Waiting for the check',
     check_failed: 'Failed the check',
     checked: 'Waiting for the verifier',
+    not_concluded: 'Waiting for evidence',
+    does_not_apply: 'Looked at, nothing to do',
     verified: 'Verified',
     refuted: 'Refuted by the verifier',
     gated: 'Waiting for an expert',
@@ -65,6 +69,13 @@ export const CLAIM_LABELS = {
     measured: 'Measured',
     inferred: 'Inferred',
     hypothesis: 'Hypothesis',
+};
+
+/** What a factor's answer is called: each is one thing that has to hold before the finding's rule applies. */
+export const FACTOR_STATE_LABELS = {
+    clear: 'Clear',
+    blocks: 'Blocks',
+    not_checked: 'Not checked',
 };
 
 export const statusLabel = (row) => {
@@ -160,28 +171,87 @@ export const reprice = (row, prices = {}) => {
 
 /* ------------------------------------------------------------------ sizes and totals */
 
-/** How a size reads, and whether it may be added to a total. Only counted dollars are. */
-export const sizeOf = (row, prices = {}) => {
-    const size = row.finding?.size || {};
-    const { usd, repriced, note } = reprice(row, prices);
-    const common = { kind: row.size_kind, usd, repriced, note, basis: size.basis || '', added: false };
-    switch (row.size_kind) {
+// A size in words: what kind it is decides how it reads and what a reader is told about adding it up.
+const sizeWords = (kind, size, usd) => {
+    switch (kind) {
         case 'counted':
-            return { ...common, added: usd != null, text: `${formatUsd(usd)} a year`, qualifier: null };
+            return { text: `${formatUsd(usd)} a year`, qualifier: null };
         case 'upper_bound':
-            return { ...common, text: `Up to ${formatUsd(usd)} a year`, qualifier: 'Upper bound, not added to totals' };
+            return { text: `Up to ${formatUsd(usd)} a year`, qualifier: 'Upper bound, not added to totals' };
         case 'not_counted':
-            return { ...common, text: `${formatUsd(usd)} a year`, qualifier: 'For scale only, not a saving' };
+            return { text: `${formatUsd(usd)} a year`, qualifier: 'For scale only, not a saving' };
         case 'time':
             return {
-                ...common,
                 text: size.ms_off_path != null ? `${size.ms_off_path} ms off the request` : 'Time off the request',
                 qualifier: 'Time, no dollars',
             };
         default:
-            return { ...common, text: 'Not sized', qualifier: null };
+            return { text: 'Not sized', qualifier: null };
     }
 };
+
+// A finding whose rule is open, or does not apply, has no size. It says so in place of a figure.
+const NO_SIZE = {
+    not_concluded: { text: 'Not concluded', qualifier: 'No size until its factors are checked' },
+    does_not_apply: { text: 'Does not apply', qualifier: null },
+};
+
+/** How a size reads, and whether it may be added to a total. Only counted dollars of a finding that applies are. */
+export const sizeOf = (row, prices = {}) => {
+    const size = row.finding?.size || {};
+    const { usd, repriced, note } = reprice(row, prices);
+    const common = { kind: row.size_kind, usd, repriced, note, basis: size.basis || '', added: false };
+    if (NO_SIZE[row.conclusion])
+        return { ...common, usd: null, repriced: false, note: null, ...NO_SIZE[row.conclusion] };
+    return { ...common, ...sizeWords(row.size_kind, size, usd), added: row.size_kind === 'counted' && usd != null };
+};
+
+/**
+ * What a finding that is not concluded would be worth once its open factors are clear. It is shown
+ * with that one finding and nowhere else: no list, roll-up or total carries it.
+ */
+export const wouldBeOf = (row) => {
+    const size = row.conclusion === 'not_concluded' ? row.if_it_applies : null;
+    if (!size || typeof size !== 'object') return null;
+    return { text: sizeWords(size.kind, size, size.usd_per_year).text, basis: size.basis || '' };
+};
+
+/* ------------------------------------------------------------------ factors */
+
+const inState = (row, state) => (row.factors || []).filter((factor) => factor.state === state);
+
+/** The factors that keep a finding from being concluded, and the evidence that would answer each. */
+export const openFactorsOf = (row) => inState(row, 'not_checked');
+
+/** The factors that rule a finding out, each with what in the evidence says so. */
+export const blockingFactorsOf = (row) => inState(row, 'blocks');
+
+/** One sentence on what a finding's factors add up to. */
+export const conclusionLine = (row) => {
+    const all = (row.factors || []).length;
+    if (row.conclusion === 'does_not_apply') {
+        const blocking = blockingFactorsOf(row).length;
+        return `${blocking} of ${all} ${
+            all === 1 ? 'factor' : 'factors'
+        } rules it out, so the rule does not apply here.`;
+    }
+    if (row.conclusion === 'not_concluded') {
+        const open = openFactorsOf(row).length;
+        return `${open} of ${all} ${
+            all === 1 ? 'factor' : 'factors'
+        } not checked: the evidence does not answer it, so nothing is concluded and no size is counted.`;
+    }
+    if (!all) return 'Its rules name no other factor to check.';
+    return `${all === 1 ? 'The one factor' : `All ${all} factors`} of its rules ${
+        all === 1 ? 'is' : 'are'
+    } clear, so the rule applies.`;
+};
+
+/** A line of the summary above a list: one factor, and how much waits on it or was ruled out by it. */
+export const factorLine = (entry) =>
+    `${entry.findings} ${entry.findings === 1 ? 'finding' : 'findings'} on ${entry.clusters} ${
+        entry.clusters === 1 ? 'cluster' : 'clusters'
+    }`;
 
 const TOTAL_STAGES = ['draft', 'vetted', 'done'];
 
@@ -228,30 +298,50 @@ const newKind = (key, label) => ({
     draft: 0,
     vetted: 0,
     done: 0,
+    // Upper bounds by stage: the most the fixes could touch. Shown beside the counted dollars, never added to them.
+    upTo: { draft: 0, vetted: 0, done: 0 },
+    // Findings of this kind that are not opportunities: waiting for evidence, or looked at and ruled out.
+    // Counts only. They carry no dollars.
+    open: 0,
+    ruledOut: 0,
 });
+
+const ASIDE = { not_concluded: 'open', does_not_apply: 'ruledOut' };
 
 const addToKind = (kind, row, size) => {
     kind.services.add(row.clusters?.[0] || row.id);
     kind.count += 1;
-    if (size.added) kind[row.stage] += size.usd;
-    else kind.notAdded += 1;
+    if (size.added) {
+        kind[row.stage] += size.usd;
+        return;
+    }
+    kind.notAdded += 1;
+    if (size.kind === 'upper_bound' && size.usd != null) kind.upTo[row.stage] += size.usd;
 };
 
 const closeKind = ({ services, ...kind }) => ({ ...kind, services: services.size });
 
+const allStages = (byStage) => byStage.draft + byStage.vetted + byStage.done;
+
+// Counted dollars first; lines that hold only upper bounds follow, by the size of those.
 const largestFirst = (a, b) =>
-    b.vetted + b.draft + b.done - (a.vetted + a.draft + a.done) || a.label.localeCompare(b.label);
+    allStages(b) - allStages(a) || allStages(b.upTo) - allStages(a.upTo) || a.label.localeCompare(b.label);
 
 /**
  * Dollars by kind of opportunity, across services: one entry per group, with a line under it for
  * each rule (and cost category) its findings rest on. A row counts under one kind, and dollars are
  * added the way the totals are (counted sizes only; draft, vetted and fixed each on their own), so
- * the lines of a stage add up to that stage's total.
+ * the lines of a stage add up to that stage's total. Upper bounds are summed beside them, in
+ * `upTo`: what the services spend on serialization, say, across all of them.
+ *
+ * Findings that are not concluded, or do not apply, are counted on their kind's line as `open` and
+ * `ruledOut`, so a reader sees how much of a kind was looked at. They add to no other number.
  */
 export const kindsOf = (rows, prices = {}) => {
     const groups = new Map();
     rows.forEach((row) => {
-        if (!TOTAL_STAGES.includes(row.stage)) return;
+        const aside = ASIDE[row.stage];
+        if (!aside && !TOTAL_STAGES.includes(row.stage)) return;
         const groupKey = row.kind?.group || '';
         if (!groups.has(groupKey)) {
             groups.set(groupKey, { ...newKind(groupKey, row.group_title || 'Other'), lines: new Map() });
@@ -259,6 +349,11 @@ export const kindsOf = (rows, prices = {}) => {
         const group = groups.get(groupKey);
         const lineKey = kindKeyOf(row);
         if (!group.lines.has(lineKey)) group.lines.set(lineKey, newKind(lineKey, kindLabel(row)));
+        if (aside) {
+            group[aside] += 1;
+            group.lines.get(lineKey)[aside] += 1;
+            return;
+        }
         const size = sizeOf(row, prices);
         addToKind(group, row, size);
         addToKind(group.lines.get(lineKey), row, size);
@@ -328,7 +423,11 @@ const EVENT_TEXT = {
     reraised: () => 'Raised again: its size changed since it was decided',
     reopened: () => 'Raised again after it was fixed',
     withdrawn: () => 'No longer reported by a run that covered its cluster',
-    checked: () => 'Passed the recompute check',
+    checked: (d) =>
+        ({
+            not_concluded: 'Passed the recompute check. A factor of its rules is not checked, so it waits for evidence',
+            does_not_apply: 'Passed the recompute check. A factor rules it out, so there is nothing to do',
+        }[d?.conclusion] || 'Passed the recompute check'),
     check_failed: (d) => `Failed the recompute check: ${(d?.problems || []).join('; ')}`,
     verdict_supported: (d) => `Verifier: supported, ${formatPercent(d?.confidence)} confident`,
     verdict_conflicting: (d) => `Verifier: conflicts with another finding, ${formatPercent(d?.confidence)} confident`,
@@ -392,9 +491,16 @@ export const runLine = (run) => {
     const parts = [
         `${run.received} ${run.received === 1 ? 'finding' : 'findings'} from ${run.clusters_covered} clusters`,
         `${dropped} dropped by the check (analyzer error rate ${formatPercent(run.analyzer_error_rate)})`,
-        `${run.refuted} of ${run.verified} refuted by the verifier`,
-        `${run.to_expert} sent to an expert`,
     ];
+    // What the factors of the ones that passed add up to. Runs from before factors were checked do not say.
+    if (run.applies != null) {
+        parts.push(
+            `${run.applies} ${run.applies === 1 ? 'applies' : 'apply'}, ${run.not_concluded} not concluded, ${
+                run.does_not_apply
+            } ${run.does_not_apply === 1 ? 'does' : 'do'} not apply`
+        );
+    }
+    parts.push(`${run.refuted} of ${run.verified} refuted by the verifier`, `${run.to_expert} sent to an expert`);
     if (run.cleared_for_ticket) parts.push(`${run.cleared_for_ticket} cleared for a ticket`);
     if (run.withdrawn) parts.push(`${run.withdrawn} no longer reported`);
     return parts.join(' · ');
