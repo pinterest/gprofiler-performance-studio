@@ -41,13 +41,17 @@ def frozen(name: str) -> Any:
 NOT_CONCLUDED = {
     "g1-kv-cache",  # every host holds a shard, and the evidence does not say how many replicas are spare
     "g2-feed-api-compression",  # nothing in the evidence says what its data would cost to move with less compression
+    "g1-ranker-compression",  # the same question, for CPU the response does not wait on
 }
 DOES_NOT_APPLY = {
     "g1-upload-spool",  # disks busy 55% of the time; 165% with the 66.7% of hosts its CPU could spare gone
-    "g2-ranker-compression",  # ranker takes 3% of the request, so the response does not wait on it
-    "g2-ranker-serde",
-    "g2-notif-worker-logging_metrics",  # 91% of its time on the path is spent waiting on the push provider
     "g2-search-root-compression",  # $98,550 a year more to move the data, against $60,000 of CPU
+}
+# CPU in a cost category where the response does not wait on it: a cost saving only (G1.7), an upper bound.
+COST_ONLY = {
+    "g1-ranker-serde",  # ranker takes 3% of the request
+    "g1-ranker-compression",
+    "g1-notif-worker-logging_metrics",  # 91% of its time on the path is spent waiting on the push provider
 }
 
 
@@ -174,7 +178,7 @@ def run_payload(
     if findings is not None:
         result = {"opportunities": findings, **result_extra}
     return {
-        "analyzer": {"family": FAMILY, "version": "0.2.0"},
+        "analyzer": {"family": FAMILY, "version": "0.3.0"},
         "scope": scope,
         "bundle": bundle if bundle is not None else frozen("bundle.json"),
         "result": result,

@@ -58,6 +58,16 @@ VERIFIER = {
         0.86,
         "21% of the CPU is in serialization, in a prod profile. The dollars are a ceiling, not a saving.",
     ),
+    "g1-ranker-serde": (
+        "supported",
+        0.84,
+        "3% of the CPU is in serialization, and ranker has 3% of the request: a cost saving, no latency.",
+    ),
+    "g1-notif-worker-logging_metrics": (
+        "supported",
+        0.7,
+        "5% of the CPU is in logging, going by the canary profile. The request waits on the push provider there.",
+    ),
     "g3-feed-api-feature-store": ("supported", 0.9, "Six rounds to the same callee, 61 ms in all, longest 12 ms."),
     "g4-scorer-gpu-memory": (
         "refuted",
@@ -87,7 +97,7 @@ def submit(args: argparse.Namespace, bundle: Any, findings: List[Any], result: D
         "POST",
         "/runs",
         {
-            "analyzer": {"family": FAMILY, "version": "0.2.0"},
+            "analyzer": {"family": FAMILY, "version": "0.3.0"},
             "scope": "demo",
             "bundle": bundle,
             "result": {**result, "opportunities": findings},

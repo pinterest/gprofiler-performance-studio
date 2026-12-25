@@ -48,7 +48,7 @@ def test_the_policy_that_ships_keeps_every_rule_at_expert_review():
 
     family = analyzers.registry()["serving-headroom"]
     rule_ids = {rule_id for analyzer in family.values() for rule_id in analyzer.index.rules}
-    assert len(rule_ids) == 25
+    assert len(rule_ids) == 26
     assert {policy.rule("serving-headroom", rule_id).level for rule_id in rule_ids} == {L0}
     assert not policy.all_vetted("serving-headroom", sorted(rule_ids))
 

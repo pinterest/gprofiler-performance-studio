@@ -89,15 +89,28 @@ evidence says, the size and its basis, the verifier's note, the clusters, the ca
 Program review adds the dollars up by kind, across services. An opportunity counts under one kind:
 the first rule it cites from its own group, so the kinds of a stage add up to that stage's total.
 
-A finding that rests on G2.2 (CPU by cost category) also names a cost category, such as `serde`,
-`compression` or `rpc_framework`, and gets its own line per category. So "serialization across
-every service" is one line. The names are in `cost_categories` in the rule index. The recompute
-check passes such a finding only when the profile in the evidence file
+A finding about CPU in a cost category also names the category, such as `serde`, `compression` or
+`rpc_framework`, and gets its own line per category. The names are in `cost_categories` in the rule
+index. The recompute check passes such a finding only when the profile in the evidence file
 (`profile.cpu_by_category_pct`) shows that category at `min_category_cpu_pct` or more.
 
-The dollars on a cost category line are an upper bound: the category's share of the cluster's CPU
-times the cluster's cost. They are shown as *up to* and added to no total, because the same CPU is
-already inside the cluster's headroom and removing all of a category is never the fix.
+Where the traces put the cluster decides which rule the finding rests on, and so which line it is
+on.
+
+| The cluster | Rule | Line | What cutting the CPU gives |
+| --- | --- | --- | --- |
+| The response waits on its own work (G2) | G2.2 | Under Latency first | Part of the latency fix, and fewer hosts after it. |
+| Anything else: off the path, waiting on an outside party, seen only through its callers, or not in the traces | G1.7 | Under Can run hotter, marked *cost only* | Fewer hosts. No latency. |
+
+So "serialization across every service" is two lines, and the cost-only line is never read as a
+latency win. The check drops a finding filed under the wrong one of the two. Both rest on G1.4 as
+well: the hosts have to be able to come out.
+
+The dollars on either line are an upper bound: the category's share of the cluster's CPU times the
+cluster's cost. They are shown as *up to* and added to no total, because the same CPU is already
+inside the cluster's headroom and removing all of a category is never the fix. The result totals
+keep the two apart too: `upper_bound_by_cost_category` and
+`cost_only_upper_bound_by_cost_category`.
 
 Each line also counts the findings of its kind that are not concluded or do not apply. Those carry
 no dollars anywhere on the page.
@@ -260,8 +273,8 @@ The factors of the serving headroom index:
 | Disk I/O, the network | G1.4 | With the hosts the size takes out gone, the busiest disk or the network would be at 80%. |
 | Hosts hold no shard, or hold spare replicas | G1.4 | Each host holds a shard and the data needs every replica. |
 | Its own work would not queue | G1.3 | 40% of the CPU on its event loops is the service's own work. |
-| The CPU is on the request path | G2.2 | The response does not wait on the cluster's CPU: it is off the path, or waits on an outside party there. |
-| Less compression costs less than it saves | G2.2, compression only | Sending the data uncompressed adds more dollars than the CPU in compression costs. |
+| The CPU is on the request path | G2.2 | Never, in a finding that passes the check: where the response does not wait on the cluster's CPU, the same CPU is filed under G1.7 as a cost saving. The factor records what in the traces says the response waits. |
+| Less compression costs less than it saves | G1.7 and G2.2, compression only | Sending the data uncompressed adds more dollars than the CPU in compression costs. |
 | No round needs an earlier round's result | G3.1, G3.3 | A later round of calls uses what an earlier one returned. |
 | Its callers' latency holds under more load | G4.3 | A load test held less CPU than the size assumes. |
 
@@ -291,7 +304,8 @@ in `analyzers/serving_headroom_factors.py`. A factor that no code answers stays 
 | --- | --- | --- |
 | G1 Can run hotter | A cluster with under 5% of every request path, or one that spends 80% of its time there waiting on an outside party. | Dollars from the headroom formula. An upper bound, capped at the spare replicas, when hosts hold a shard. |
 | G2 Latency first | Every other cluster on a request path. | Dollars from the same formula, after the latency fix. |
-| G2 CPU by cost category | One finding per cluster and cost category that a profile shows at 2% or more of the CPU. | An upper bound: the category's share of the cluster's cost. Never added. |
+| G2 CPU by cost category | One finding per cost category that a profile shows at 2% or more of the CPU, for a cluster the response waits on. | An upper bound: the category's share of the cluster's cost. Never added. |
+| G1 CPU by cost category, cost only | The same, for every other profiled cluster. | The same upper bound. A cost saving only: it is in no latency figure and has no timing bucket. |
 | G3 Downstream calls | A caller and a callee with serial rounds or five calls side by side, and a cluster that goes to storage in rounds. | Milliseconds off the request for rounds. No size for calls side by side. |
 | G4 ML scoring and retrieval | A tier seen only through its callers: the tracing gap, and the memory that holds its hosts when they hold a shard. | Never counted. |
 

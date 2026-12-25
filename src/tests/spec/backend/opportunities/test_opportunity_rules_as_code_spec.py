@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 import pytest
 from backend.opportunities import contract, ledger
 from backend.opportunities.analyzers import serving_headroom_findings as rules_as_code
-from opportunity_support import DOES_NOT_APPLY, NOT_CONCLUDED, frozen, make_pipeline, run_payload
+from opportunity_support import COST_ONLY, DOES_NOT_APPLY, NOT_CONCLUDED, frozen, make_pipeline, run_payload
 
 
 def utilization(avg: float = 20, p95: float = 30, usd: Optional[float] = 1_000_000, **more: Any) -> Dict[str, Any]:
@@ -111,15 +111,19 @@ def test_the_frozen_evidence_gives_the_findings_worked_out_by_hand(reported):
     assert result["coverage"] == expected["coverage"]
     assert result["deep_dive"] == expected["deep_dive"]
     # Only what applies has a time to act: kv-cache is open, and upload-spool's disks rule it out.
+    # CPU in a cost category has no timing bucket, wherever it sits.
     assert {i: f["when"] for i, f in found.items() if f["group"] == "G1"} == {
         "g1-ranker": "now",
         "g1-notif-worker": "now",
         "g1-kv-cache": None,
         "g1-upload-spool": None,
+        **{name: None for name in COST_ONLY},
     }
-    # Each cost category with 2% of a cluster's CPU or more is a finding of its own. Only feed-api's count
-    # toward the category: ranker's serialization is off the request path.
+    # Each cost category with 2% of a cluster's CPU or more is a finding of its own. feed-api's count
+    # toward the latency fixes. ranker's serialization is off the request path: a cost saving, on its own line.
     assert result["totals"]["upper_bound_by_cost_category"]["serde"] == 504_000
+    assert result["totals"]["cost_only_upper_bound_by_cost_category"] == {"serde": 45_000, "logging_metrics": 30_000}
+    assert {i for i, f in found.items() if f["rules"][0] == "G1.7"} == COST_ONLY
     assert "g2-feed-api-crypto" not in found  # 1% of its CPU
     # Six rounds at 9 ms a call: five of them go, 45 ms. Less than the 61 - 12 = 49 ms the check allows.
     assert found["g3-feed-api-feature-store"]["size"]["ms_off_path"] == 45
@@ -381,57 +385,89 @@ def test_each_cost_category_a_profile_shows_is_a_finding_of_its_own_and_an_upper
 
 
 @pytest.mark.parametrize(
-    "where, conclusion, usd, reason",
+    "where, finding_id, rule, why_cost_only",
     [
-        # The response waits on its own work.
-        ({"share": 30}, "applies", 120_000, None),
-        # It takes 1% of the request: less CPU here frees hosts at most, and that is its headroom (G1).
-        ({"share": 1}, "does_not_apply", None, "it takes 1% of the home request at most, under 5%"),
+        # The response waits on its own work: less CPU in serialization is part of its latency fix.
+        ({"share": 30}, "g2-svc-serde", "G2.2", None),
+        # It takes 1% of the request: the same CPU costs the same money, and the response does not wait on it.
+        ({"share": 1}, "g1-svc-serde", "G1.7", "its largest share of a request is 1% (home), under 5%"),
         # On the path, and 90% of its time there is spent waiting on someone else.
-        ({"share": 20, "outside_wait_pct": 90}, "does_not_apply", None, "90% of that is waiting on an outside party"),
-        # The traces do not show it, so where its CPU sits is not known.
-        ({"share": None, "traced": "absent"}, "not_concluded", None, "CPU is on the request path"),
+        (
+            {"share": 20, "outside_wait_pct": 90},
+            "g1-svc-serde",
+            "G1.7",
+            "90% of that is waiting on an outside party, not on its CPU",
+        ),
+        # The traces do not show it. What the CPU costs is known all the same; whether anyone waits on it is not.
+        ({"share": None, "traced": "absent"}, "g1-svc-serde", "G1.7", "the traces do not show where it sits"),
     ],
 )
-def test_cpu_in_serialization_is_an_opportunity_only_where_the_response_waits_on_it(
-    where, conclusion, usd, reason, reported
+def test_cpu_in_serialization_is_a_latency_fix_where_the_response_waits_on_it_and_a_cost_saving_elsewhere(
+    where, finding_id, rule, why_cost_only, reported
 ):
     profile = {"status": "ok", "env": "prod", "cpu_by_category_pct": {"serde": 12}, "event_loop_cpu_pct": 0}
 
     result, found = reported(evidence({"svc": cluster(profile=profile, **where)}))
 
-    finding = found["g2-svc-serde"]
-    assert (finding["conclusion"], finding["size"]["usd_per_year"]) == (conclusion, usd)
-    assert (
-        states(finding)["critical_path"]
-        == {
-            "applies": "clear",
-            "does_not_apply": "blocks",
-            "not_concluded": "not_checked",
-        }[conclusion]
-    )
-    if reason:
-        assert reason in finding["size"]["basis"]
-    # Counted under its category only where it applies, and linked to nothing otherwise.
-    assert result["totals"]["upper_bound_by_cost_category"] == ({"serde": usd} if usd else {})
-    if conclusion != "applies":
-        assert (finding["when"], finding["unlocks"], finding["blocked_by"]) == (None, [], [])
-    if conclusion == "not_concluded":
-        assert finding["size"]["if_it_applies"]["usd_per_year"] == 120_000
-        assert [(ask["needs"], ask["clusters"]) for ask in result["deep_dive"]] == [("traces", ["svc"])]
+    # Reported once, under the rule where it sits, and sized the same either way: 12% of $1,000,000.
+    assert {i for i, f in found.items() if f.get("category")} == {finding_id}
+    finding = found[finding_id]
+    assert (finding["rules"], finding["classified_by"]) == ([rule, "G1.4"], rule)
+    assert sized(finding) == ("applies", "upper_bound", 120_000)
+    assert finding["when"] is None
+    on_path = rule == "G2.2"
+    # Each is added up on its own line: CPU on the request path, and CPU that saves cost only.
+    assert result["totals"]["upper_bound_by_cost_category"] == ({"serde": 120_000} if on_path else {})
+    assert result["totals"]["cost_only_upper_bound_by_cost_category"] == ({} if on_path else {"serde": 120_000})
+    if on_path:
+        assert states(finding)["critical_path"] == "clear"
+        assert finding["unlocks"] == ["g2-svc"]  # part of what its headroom waits for
+        assert "Cost only" not in finding["finding"] and "cost saving only" not in finding["size"]["basis"]
+    else:
+        # Where the response waits is what tells the two apart, so it is no factor of the cost-only rule.
+        assert "critical_path" not in states(finding)
+        assert (finding["unlocks"], finding["blocked_by"]) == ([], [])
+        assert "Cost only: " in finding["finding"] and why_cost_only in finding["finding"]
+        assert "A cost saving only: it is in no latency figure." in finding["size"]["basis"]
+    # Whether anyone waits on CPU the traces do not show is said to be unknown, not assumed.
+    unknown = [gap for gap in finding["not_measured"] if gap.startswith("Whether the response waits on this CPU")]
+    assert len(unknown) == (1 if where.get("traced") == "absent" else 0)
 
 
 def test_a_cluster_off_the_request_path_keeps_its_own_headroom_whatever_its_cost_categories_say(reported):
-    profile = {"env": "prod", "cpu_by_category_pct": {"compression": 8}}
+    profile = {"env": "prod", "cpu_by_category_pct": {"compression": 8, "serde": 4}}
 
     result, found = reported(evidence({"ranker": cluster(profile=profile)}))
 
-    # Its compression is looked at and ruled out. ranker can run hotter now, and only that is in a total.
-    assert sized(found["g2-ranker-compression"]) == ("does_not_apply", "not_sized", None)
+    # Its serialization is a cost saving, shown beside its headroom and added to no total. Its compression
+    # is open: nothing says what the data would cost to move. ranker can run hotter now all the same.
+    assert sized(found["g1-ranker-serde"]) == ("applies", "upper_bound", 40_000)
+    assert sized(found["g1-ranker-compression"]) == ("not_concluded", "not_sized", None)
+    assert found["g1-ranker-compression"]["size"]["if_it_applies"]["usd_per_year"] == 80_000
     assert sized(found["g1-ranker"]) == ("applies", "counted", 600_000)
     assert found["g1-ranker"]["blocked_by"] == []
-    assert result["totals"]["G1"]["now"] == 600_000
+    assert result["totals"]["G1"] == {**NOTHING_COUNTED, "now": 600_000}
+    assert result["totals"]["G2"] == {"after_latency_fix": 0}
     assert result["totals"]["upper_bound_by_cost_category"] == {}
+    assert result["totals"]["cost_only_upper_bound_by_cost_category"] == {"serde": 40_000}
+
+
+@pytest.mark.parametrize(
+    "held, conclusion, reason",
+    [
+        ({"mem_p95_pct": 95}, "does_not_apply", "memory at 95% p95, limit 90%"),
+        # Hosts hold a shard, and nothing says how many replicas are spare.
+        ({"holds_shard": True}, "not_concluded", "Hosts hold no shard, or hold spare replicas"),
+    ],
+)
+def test_a_cost_saving_needs_hosts_that_can_come_out_like_any_other(held, conclusion, reason, reported):
+    profile = {"env": "prod", "cpu_by_category_pct": {"serde": 12}}
+
+    _, found = reported(evidence({"store": cluster(profile=profile, utilization=utilization(**held))}))
+
+    finding = found["g1-store-serde"]
+    assert sized(finding) == (conclusion, "not_sized", None)
+    assert reason in finding["size"]["basis"]
 
 
 @pytest.mark.parametrize(
@@ -506,15 +542,16 @@ def test_a_cost_category_read_from_part_of_a_profile_says_the_share_can_be_highe
     assert left_out in finding["not_measured"]
 
 
-def test_a_cost_category_whose_id_is_another_clusters_finding_is_left_out_and_named(reported):
+@pytest.mark.parametrize("share, prefix", [(30, "g2"), (1, "g1")])
+def test_a_cost_category_whose_id_is_another_clusters_finding_is_left_out_and_named(share, prefix, reported):
     gc = {"env": "prod", "cpu_by_category_pct": {"gc": 9}}
 
-    # The garbage collection of "api" and the headroom of "api-gc" would both be g2-api-gc.
-    result, found = reported(evidence({"api": cluster(profile=gc), "api-gc": cluster(share=30)}))
+    # The garbage collection of "api" and the headroom of "api-gc" would share an id, on the path or off it.
+    result, found = reported(evidence({"api": cluster(share=share, profile=gc), "api-gc": cluster(share=share)}))
 
-    assert set(found) == {"g1-api", "g2-api-gc"}
-    assert found["g2-api-gc"]["clusters"] == ["api-gc"]
-    assert result["notes"] == ["Cost categories whose id belongs to another cluster's finding (1): g2-api-gc"]
+    assert set(found) == {f"{prefix}-api", f"{prefix}-api-gc"}
+    assert found[f"{prefix}-api-gc"]["clusters"] == ["api-gc"]
+    assert result["notes"] == [f"Cost categories whose id belongs to another cluster's finding (1): {prefix}-api-gc"]
 
 
 @pytest.mark.parametrize(

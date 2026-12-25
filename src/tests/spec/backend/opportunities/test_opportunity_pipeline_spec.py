@@ -240,7 +240,7 @@ def test_nothing_moves_while_the_policy_file_cannot_be_read(book, clock):
         ("g1-kv-cache", ledger.NOT_CONCLUDED),  # nothing says how many of its hosts are spare replicas
         ("g2-feed-api-compression", ledger.NOT_CONCLUDED),  # nothing says what its data costs to move
         ("g1-upload-spool", ledger.DOES_NOT_APPLY),  # its disks could not take the load of fewer hosts
-        ("g2-ranker-serde", ledger.DOES_NOT_APPLY),  # the response does not wait on ranker
+        ("g1-ranker-compression", ledger.NOT_CONCLUDED),  # the same, for CPU that would save cost only
         ("g2-search-root-compression", ledger.DOES_NOT_APPLY),  # the data would cost more to move than the CPU
     ],
 )

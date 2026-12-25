@@ -36,22 +36,23 @@ def test_program_review_keeps_vetted_and_draft_dollars_apart_and_adds_only_count
     before = views.program_review(book)
 
     # Counted: ranker 900,000, notif-worker 240,000, feed-api 1,312,000, search-root 208,000.
-    # Not added: three cost categories of feed-api (744,000 in all, upper bounds), the scorer-gpu fleet cost
-    # (3,000,000), a time saving and a finding with no size. The seven findings whose rule is not concluded
+    # Not added: three cost categories of feed-api (744,000 in all, upper bounds), two cost savings off the
+    # request path (75,000 in all, upper bounds too), the scorer-gpu fleet cost
+    # (3,000,000), a time saving and a finding with no size. The five findings whose rule is not concluded
     # or does not apply are in neither number.
     assert before["totals"]["draft"] == {
         "usd_per_year": 2_660_000,
-        "count": 10,
+        "count": 12,
         "by_when": {"now": 1_140_000, "after_latency_fix": 1_520_000},
-        "not_added": 6,
+        "not_added": 8,
     }
     assert before["totals"]["vetted"]["usd_per_year"] == 0
     # The finding the recompute check dropped is counted as dropped and shown to no leader.
     assert "g1-account-api" not in {row["id"] for row in before["rows"]}
     assert before["by_status"] == {
-        ledger.CHECKED: 10,
-        ledger.NOT_CONCLUDED: 2,
-        ledger.DOES_NOT_APPLY: 5,
+        ledger.CHECKED: 12,
+        ledger.NOT_CONCLUDED: 3,
+        ledger.DOES_NOT_APPLY: 2,
         ledger.CHECK_FAILED: 1,
     }
     # Largest counted dollars first. The $3,000,000 fleet cost is for scale, so it ranks below every saving.
@@ -78,7 +79,7 @@ def test_program_review_lists_what_waits_for_evidence_and_what_was_ruled_out_apa
     ruled_out = review["does_not_apply"]["rows"]
     assert listed == set(applying())
     # The one that would be largest comes first: that is where more evidence settles the most.
-    assert [row["id"] for row in waiting] == ["g1-kv-cache", "g2-feed-api-compression"]
+    assert [row["id"] for row in waiting] == ["g1-kv-cache", "g1-ranker-compression", "g2-feed-api-compression"]
     assert {row["id"] for row in ruled_out} == DOES_NOT_APPLY
     # Neither list carries dollars a reader could add up, and neither has a date to act by.
     for row in waiting + ruled_out:
@@ -108,14 +109,14 @@ def test_program_review_says_which_evidence_the_open_findings_wait_on_and_what_r
         "title": "Less compression costs less than it saves",
         "answered_by": "tradeoffs.compression: compressed_gb_per_day, ratio and usd_per_gb",
         "needs": "compression_transfer",
-        "findings": 1,
-        "clusters": 1,
+        "findings": 2,  # compression on the request path in feed-api, and off it in ranker
+        "clusters": 2,
     }
     blocked_by = [
         (line["factor"], line["findings"], line["clusters"]) for line in review["does_not_apply"]["blocked_by"]
     ]
-    # Most findings first: two cost categories of ranker and one of notif-worker are off the request path.
-    assert blocked_by == [("critical_path", 3, 2), ("disk_io", 1, 1), ("transfer_cost", 1, 1)]
+    # CPU off the request path rules nothing out: it is a cost saving, reported as one.
+    assert blocked_by == [("disk_io", 1, 1), ("transfer_cost", 1, 1)]
 
 
 def test_each_finding_shows_the_answer_to_every_factor_of_its_rules_and_where_the_answer_comes_from(book, clock):
@@ -147,7 +148,7 @@ def test_the_last_run_says_how_many_of_its_findings_apply_are_open_and_do_not_ap
     run = views.program_review(book)["runs"][0]
 
     assert (run["received"], run["checked"]) == (17, 17)
-    assert (run["applies"], run["not_concluded"], run["does_not_apply"]) == (10, 2, 5)
+    assert (run["applies"], run["not_concluded"], run["does_not_apply"]) == (12, 3, 2)
 
 
 def test_each_rules_record_says_how_many_of_its_findings_apply_are_open_and_were_ruled_out(book, clock):
@@ -161,10 +162,13 @@ def test_each_rules_record_says_how_many_of_its_findings_apply_are_open_and_were
         return line["checked"], line["applies"], line["not_concluded"], line["does_not_apply"]
 
     # Fourteen findings rest on G1.4, whether hosts can come out: four clusters that run cold, two the
-    # response waits on, and eight cost categories. Seven apply.
-    assert conclusions("G1.4") == (14, 7, 2, 5)
-    # Eight cost categories: three apply, compression in feed-api waits for what its data costs to move.
-    assert conclusions("G2.2") == (8, 3, 1, 4)
+    # response waits on, and eight cost categories. Nine apply.
+    assert conclusions("G1.4") == (14, 9, 3, 2)
+    # Five cost categories on the request path: three apply, compression in feed-api waits for what its
+    # data costs to move, and in search-root it costs more than the CPU.
+    assert conclusions("G2.2") == (5, 3, 1, 1)
+    # Three off it, each a cost saving only: compression in ranker waits for the same answer.
+    assert conclusions("G1.7") == (3, 2, 1, 0)
     assert conclusions("G3.1") == (1, 1, 0, 0)
 
 
@@ -176,19 +180,28 @@ def test_each_row_says_what_kind_of_opportunity_it_is_so_kinds_can_be_added_up_a
     everything = review["rows"] + review["not_concluded"]["rows"] + review["does_not_apply"]["rows"]
     kinds = {row["id"]: row["kind"] for row in everything}
 
-    # The serialization CPU of feed-api is of the same kind as ranker's, which was looked at and ruled out:
-    # one kind across services, whichever group the cluster is in and whatever its factors add up to.
-    assert (
-        kinds["g2-feed-api-serde"]
-        == kinds["g2-ranker-serde"]
-        == {
-            "group": "G2",
-            "rule": "G2.2",
-            "rule_title": "CPU by cost category",
-            "category": "serde",
-            "category_title": "Serialization",
-        }
-    )
+    # Serialization CPU is one kind across the services the response waits on, and another across the ones
+    # it does not: the second saves cost only, so the two are never on one line.
+    assert kinds["g2-feed-api-serde"] == {
+        "group": "G2",
+        "rule": "G2.2",
+        "rule_title": "CPU by cost category",
+        "category": "serde",
+        "category_title": "Serialization",
+    }
+    assert kinds["g1-ranker-serde"] == {
+        "group": "G1",
+        "rule": "G1.7",
+        "rule_title": "CPU by cost category, cost only",
+        "category": "serde",
+        "category_title": "Serialization",
+    }
+    # Compression is of the same kind in ranker whatever its factors add up to: it is open there.
+    assert kinds["g1-ranker-compression"] == {
+        **kinds["g1-ranker-serde"],
+        "category": "compression",
+        "category_title": "Compression",
+    }
     assert (kinds["g2-feed-api"]["rule"], kinds["g2-feed-api"]["category"]) == ("G2.1", None)
     # kv-cache cites G1.1, G1.4 and G1.6: one kind, the first rule of its own group.
     assert kinds["g1-kv-cache"] == {
@@ -258,7 +271,7 @@ def test_the_verifier_gets_each_checked_finding_with_its_evidence_and_the_other_
     work = views.pending_verification(book, pipeline.load_policy(), limit=3)
 
     assert [item["opportunity"]["id"] for item in work["pending"]] == ["g2-feed-api", "g1-ranker", "g1-notif-worker"]
-    assert work["remaining"] == 7  # ten findings apply; the other seven are never sent to the verifier
+    assert work["remaining"] == 9  # twelve findings apply; the other five are never sent to the verifier
     feed = work["pending"][0]
     assert feed["context"]["clusters"]["feed-api"]["utilization"]["cpu_p95_pct"] == 34
     assert {call["callee"] for call in feed["context"]["calls"]} == {"feature-store", "ranker"}

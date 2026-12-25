@@ -337,8 +337,8 @@ const ProgramReviewView = ({ prices, onOpen, selectedId, version }) => {
                 shown={shownRuledOut.length}
                 startOpen={false}
                 intro={
-                    'The evidence meets a rule here, and a factor rules it out: the disks would not keep up, the ' +
-                    'CPU is off the request path, the data would cost more to move than the CPU saves. Kept so it ' +
+                    'The evidence meets a rule here, and a factor rules it out: the disks would not keep up, ' +
+                    'memory is full, the data would cost more to move than the CPU saves. Kept so it ' +
                     'is known to have been looked at. No dollars, and nothing to do while the reason holds.'
                 }>
                 <FactorSummary entries={data.does_not_apply.blocked_by} countHead='Ruled out by it' />

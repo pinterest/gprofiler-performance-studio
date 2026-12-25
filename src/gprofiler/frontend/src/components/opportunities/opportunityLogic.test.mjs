@@ -70,10 +70,11 @@ const DECLINED = row('g2-search-root', 'closed', 'declined', 'counted', 208000, 
 const DEMO = [NOTIF, FEED_API, RANKER, KV_CACHE, FEATURE_STORE, DECLINED];
 
 // What two of the clusters spend on serialization: 21% of feed-api's cost and 3% of ranker's. Upper bounds.
+// The response waits on feed-api, so its share is part of the latency fix; ranker's saves cost only.
 const FEED_SERDE = row('g2-feed-api-serde', 'draft', 'gated', 'upper_bound', 504000, FEED_API.pricing, {
     clusters: ['feed-api'],
 });
-const RANKER_SERDE = row('g2-ranker-serde', 'draft', 'gated', 'upper_bound', 45000, RANKER.pricing, {
+const RANKER_SERDE = row('g1-ranker-serde', 'draft', 'gated', 'upper_bound', 45000, RANKER.pricing, {
     clusters: ['ranker'],
 });
 
@@ -88,10 +89,11 @@ const kind = (group, rule, ruleTitle, category = null, categoryTitle = null) => 
 const HOTTER = { group_title: 'Can run hotter' };
 const LATENCY = { group_title: 'Latency first' };
 const SERDE = kind('G2', 'G2.2', 'CPU by cost category', 'serde', 'Serialization');
+const SERDE_COST_ONLY = kind('G1', 'G1.7', 'CPU by cost category, cost only', 'serde', 'Serialization');
 const DEMO_KINDS = [
     { ...NOTIF, ...HOTTER, kind: kind('G1', 'G1.2', 'Waiting on an outside party') },
     { ...FEED_API, ...LATENCY, kind: kind('G2', 'G2.1', 'Where latency breaks under load') },
-    { ...RANKER_SERDE, ...LATENCY, kind: SERDE },
+    { ...RANKER_SERDE, ...HOTTER, kind: SERDE_COST_ONLY },
     { ...FEED_SERDE, ...LATENCY, kind: SERDE },
     { ...RANKER, ...HOTTER, kind: kind('G1', 'G1.1', 'Off the path') },
     { ...KV_CACHE, ...HOTTER, kind: kind('G1', 'G1.1', 'Off the path') },
@@ -149,9 +151,10 @@ const SPOOL_RULED_OUT = row(
         if_it_applies: null,
     }
 );
-// ranker's compression is off the request path: the only finding of its kind, and it is ruled out.
-const RANKER_COMPRESSION = row(
-    'g2-ranker-compression',
+// search-root's data would cost more to move than its compression costs in CPU: the only finding of its
+// kind, and it is ruled out.
+const SEARCH_COMPRESSION = row(
+    'g2-search-root-compression',
     'does_not_apply',
     'does_not_apply',
     'not_sized',
@@ -159,13 +162,20 @@ const RANKER_COMPRESSION = row(
     {},
     {
         ...LATENCY,
-        clusters: ['ranker'],
+        clusters: ['search-root'],
         kind: kind('G2', 'G2.2', 'CPU by cost category', 'compression', 'Compression'),
         conclusion: 'does_not_apply',
-        factors: [factor('critical_path', 'The CPU is on the request path', 'blocks', 'it takes 3% of the request')],
+        factors: [
+            factor(
+                'transfer_cost',
+                'Less compression costs less than it saves',
+                'blocks',
+                'uncompressed, its data would cost $98,550 a year more to move, against $60,000 of CPU'
+            ),
+        ],
     }
 );
-const ASIDE = [KV_OPEN, SPOOL_RULED_OUT, RANKER_COMPRESSION];
+const ASIDE = [KV_OPEN, SPOOL_RULED_OUT, SEARCH_COMPRESSION];
 
 describe('findings that are not opportunities', () => {
     it('shows no size for a finding that is not concluded or does not apply, whatever prices the reader has', () => {
@@ -401,22 +411,24 @@ describe('kindsOf', () => {
             kinds.map((k) => k.label),
             ['Can run hotter', 'Latency first', 'Downstream calls']
         );
-        // Can run hotter: ranker fixed $900,000, notif-worker draft $240,000, kv-cache an upper bound (not added).
+        // Can run hotter: ranker fixed $900,000, notif-worker draft $240,000, and two upper bounds (not added):
+        // kv-cache, whose hosts hold a shard, and what ranker spends on serialization.
         const { lines, ...hotter } = kinds[0];
         assert.deepEqual(hotter, {
             key: 'G1',
             label: 'Can run hotter',
             services: 3,
-            count: 3,
-            notAdded: 1,
+            count: 4,
+            notAdded: 2,
             draft: 240000,
             vetted: 0,
             done: 900000,
-            upTo: { draft: 576000, vetted: 0, done: 0 }, // kv-cache: hosts that hold a shard
+            upTo: { draft: 576000 + 45000, vetted: 0, done: 0 },
             open: 0,
             ruledOut: 0,
         });
-        // Under it, the rule each finding rests on, largest first: off the path is ranker and kv-cache.
+        // Under it, the rule each finding rests on, largest first: off the path is ranker and kv-cache. The
+        // line that holds an upper bound only comes last.
         assert.deepEqual(lines, [
             {
                 key: 'G1|G1.1|',
@@ -444,13 +456,38 @@ describe('kindsOf', () => {
                 open: 0,
                 ruledOut: 0,
             },
+            {
+                key: 'G1|G1.7|serde',
+                label: 'CPU by cost category, cost only · Serialization',
+                services: 1,
+                count: 1,
+                notAdded: 1,
+                draft: 0,
+                vetted: 0,
+                done: 0,
+                upTo: { draft: 45000, vetted: 0, done: 0 },
+                open: 0,
+                ruledOut: 0,
+            },
         ]);
     });
 
     it('sums a cost category across services as an upper bound, beside the counted dollars and never in them', () => {
-        const latency = kindsOf(DEMO_KINDS)[1];
-        // The headroom of feed-api is vetted and counted. Serialization is $504,000 of feed-api and $45,000 of
-        // ranker: one line, two services. The declined search-root finding ($208,000) is in no kind.
+        // Serialization takes $26,000 of search-root too, and the response waits on it as it does on feed-api.
+        const searchSerde = row(
+            'g2-search-root-serde',
+            'draft',
+            'gated',
+            'upper_bound',
+            26000,
+            {},
+            {
+                clusters: ['search-root'],
+            }
+        );
+        const latency = kindsOf([...DEMO_KINDS, { ...searchSerde, ...LATENCY, kind: SERDE }])[1];
+        // The headroom of feed-api is vetted and counted. Serialization is $504,000 of feed-api and $26,000 of
+        // search-root: one line, two services. The declined search-root finding ($208,000) is in no kind.
         assert.deepEqual(latency.lines, [
             {
                 key: 'G2|G2.1|',
@@ -474,18 +511,27 @@ describe('kindsOf', () => {
                 draft: 0,
                 vetted: 0,
                 done: 0,
-                upTo: { draft: 549000, vetted: 0, done: 0 },
+                upTo: { draft: 530000, vetted: 0, done: 0 },
                 open: 0,
                 ruledOut: 0,
             },
         ]);
-        assert.deepEqual([latency.vetted, latency.draft, latency.upTo.draft], [1312000, 0, 549000]);
+        assert.deepEqual([latency.vetted, latency.draft, latency.upTo.draft], [1312000, 0, 530000]);
+    });
+
+    it('keeps CPU the response does not wait on out of the latency lines: it saves cost only', () => {
+        const [hotter, latency] = kindsOf(DEMO_KINDS);
+        const serde = (group) => group.lines.filter((line) => line.key.endsWith('|serde')).map((line) => line.key);
+        // ranker's $45,000 of serialization is under Can run hotter, on a line of its own.
+        assert.deepEqual(serde(hotter), ['G1|G1.7|serde']);
+        assert.deepEqual(serde(latency), ['G2|G2.2|serde']);
+        assert.equal(latency.upTo.draft, 504000);
     });
 
     it('moves an upper bound with the reader prices, like any dollar size', () => {
         // feed-api: 400 hosts x $0.50 x 8,760 h = $1,752,000 a year against $2,400,000; 21% of it is $367,920.
         const latency = kindsOf(DEMO_KINDS, { 'c7g.4xlarge': 0.5 })[1];
-        assert.equal(latency.lines[1].upTo.draft, 367920 + 45000);
+        assert.equal(latency.lines[1].upTo.draft, 367920);
     });
 
     it('adds up to the totals of each stage, with the reader prices too', () => {
@@ -689,9 +735,11 @@ describe('matchesFilters', () => {
 
     it('narrows to a kind of opportunity: a whole group, or one line under it', () => {
         const shown = (kind) => DEMO_KINDS.filter((r) => matchesFilters(r, { kind })).map((r) => r.id);
-        assert.deepEqual(shown('G1'), ['g1-notif-worker', 'g1-ranker', 'g1-kv-cache']);
+        assert.deepEqual(shown('G1'), ['g1-notif-worker', 'g1-ranker-serde', 'g1-ranker', 'g1-kv-cache']);
         assert.deepEqual(shown('G1|G1.1|'), ['g1-ranker', 'g1-kv-cache']);
-        assert.deepEqual(shown('G2|G2.2|serde'), ['g2-ranker-serde', 'g2-feed-api-serde']);
+        // The same cost category is two lines: one where the response waits on the CPU, one where it does not.
+        assert.deepEqual(shown('G2|G2.2|serde'), ['g2-feed-api-serde']);
+        assert.deepEqual(shown('G1|G1.7|serde'), ['g1-ranker-serde']);
     });
 
     it('narrows by owner and by stage', () => {

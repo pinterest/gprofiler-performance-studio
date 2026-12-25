@@ -110,10 +110,12 @@ const KindRollup = ({ kinds, selected, onSelect }) => (
         <Typography sx={{ ...SMALL, color: 'text.secondary', mt: 2 }}>
             Each opportunity counts under one kind: the rule it rests on and, when the finding names one, its cost
             category. A figure marked &ldquo;up to&rdquo; is an upper bound, such as all the CPU the services spend in
-            one cost category: it overlaps with the other dollars of the same services and is in no total. Columns are
-            not added to each other. The last two columns count findings of the kind that are not opportunities: the
-            evidence leaves a factor of the rule open, or a factor rules it out. They carry no dollars. Select a line to
-            see the services behind it.
+            one cost category: it overlaps with the other dollars of the same services and is in no total. A cost
+            category is under Latency first where the response waits on that CPU, and on a &ldquo;cost only&rdquo; line
+            under Can run hotter where it does not: cutting it there saves hosts and no latency. Columns are not added
+            to each other. The last two columns count findings of the kind that are not opportunities: the evidence
+            leaves a factor of the rule open, or a factor rules it out. They carry no dollars. Select a line to see the
+            services behind it.
         </Typography>
     </Box>
 );

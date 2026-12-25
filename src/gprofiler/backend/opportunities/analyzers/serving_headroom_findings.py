@@ -21,14 +21,16 @@ whole rule index, not one a rule, and it works in two steps.
 Step 1 picks candidates: wherever the numbers in the evidence file meet a rule's thresholds.
 
     G1  a cluster the response does not wait on, sized by the headroom formula
-    G2  a cluster the response waits on, sized the same way once its latency holds; and, for every
-        profiled cluster, the cost categories that take enough of its CPU (G2.2), each an upper bound
+    G2  a cluster the response waits on, sized the same way once its latency holds
+        and, for every profiled cluster, the cost categories that take enough of its CPU, each an
+        upper bound: under G2 where the response waits on that CPU (G2.2), under G1 as a cost saving
+        only where it does not (G1.7)
     G3  serial rounds, many calls side by side, and storage rounds, from the call groups
     G4  a tier seen only through its callers: the tracing gap, and the memory that holds its hosts
 
 Step 2 is the deep dive, rule by rule. A candidate is not a finding yet: a cluster that runs cold
-may be held by its disks, CPU in serialization may be off the request path, and less compression
-may cost more in data transfer than it saves in CPU. Each rule names such factors in the rule index,
+may be held by its disks, its hosts may hold a shard, and less compression may cost more in data
+transfer than it saves in CPU. Each rule names such factors in the rule index,
 and every candidate answers each factor of the rules it cites from the evidence file
 (``serving_headroom_factors.py``). The answers decide what is reported:
 
@@ -172,9 +174,9 @@ def _profile_words(profile: Dict[str, Any], end: str = ",") -> str:
     return f"a {_short(env, 30)} profile, which stands in for prod{end}" if env else "a profile of unknown origin"
 
 
-def _categories(profile: Dict[str, Any], index: RuleIndex) -> List[Tuple[str, float]]:
-    """The cost categories that take enough of a cluster's CPU for a finding (G2.2), largest first."""
-    floor = index.threshold("G2.2", "min_category_cpu_pct")
+def _categories(profile: Dict[str, Any], index: RuleIndex, rule: str = "G2.2") -> List[Tuple[str, float]]:
+    """The cost categories that take enough of a cluster's CPU for a finding of the rule, largest first."""
+    floor = index.threshold(rule, "min_category_cpu_pct")
     return sorted(
         (
             (category, share)
@@ -426,16 +428,20 @@ def latency_first(name: str, cluster: Dict[str, Any], index: RuleIndex, surfaces
     return Candidate(finding, size, "after_latency_fix")
 
 
-def cost_categories(name: str, cluster: Dict[str, Any], index: RuleIndex) -> List[Candidate]:
-    """One candidate for each cost category that takes enough of a cluster's CPU (G2.2), wherever the cluster sits.
+def cost_categories(name: str, cluster: Dict[str, Any], index: RuleIndex, surfaces: Surfaces) -> List[Candidate]:
+    """One candidate for each cost category that takes enough of a cluster's CPU, wherever the cluster sits.
 
     The dollars are the cluster's cost times the category's share of its CPU: what all of that CPU
     costs. A fix removes part of it, and a host it frees is a host the cluster's headroom may free
     too, so the size is an upper bound and is never added to a total. Where the profile source
     left samples out, the share is what the rest shows, and the finding says so.
 
-    Whether that CPU is on the request path, whether hosts can come out at all, and what a category
-    trades the CPU for (compression trades it for bytes to move) are factors, answered in step 2.
+    Where the response waits on the cluster's own work, that CPU is part of the latency fix (G2.2).
+    Anywhere else it costs the same money and buys no latency, so it is reported as a cost saving
+    only (G1.7): a kind of its own, away from the latency figures, that says why.
+
+    Whether hosts can come out at all, and what a category trades the CPU for (compression trades
+    it for bytes to move), are factors, answered in step 2.
     """
     utilization, profile = cluster.get("utilization") or {}, cluster.get("profile") or {}
     env, cost = profile.get("env"), utilization.get("usd_per_year")
@@ -443,9 +449,13 @@ def cost_categories(name: str, cluster: Dict[str, Any], index: RuleIndex) -> Lis
     seen = ""
     if contract.is_number(left_out) and left_out > 0:
         seen = f", going by the {_pct(100 - left_out)} of the samples the profile source returned"
+    position = factors.path_position(index, cluster)
+    on_path = position.state == contract.CLEAR
+    group, rule = ("G2", "G2.2") if on_path else ("G1", "G1.7")
+    cost_only = "" if on_path else " A cost saving only: it is in no latency figure."
 
     candidates = []
-    for category, share in _categories(profile, index):
+    for category, share in _categories(profile, index, rule):
         title = _category(index, category)
         size: Dict[str, Any] = {
             "kind": contract.NOT_SIZED,
@@ -458,27 +468,34 @@ def cost_categories(name: str, cluster: Dict[str, Any], index: RuleIndex) -> Lis
                 "usd_per_year": int(round(cost * share / 100)),
                 "basis": (
                     f"{_pct(share)} of the CPU of a cluster that costs ${cost:,.0f} a year: the most a fix could"
-                    f" touch{seen}. It overlaps with the cluster's headroom, so it is never added to a total."
+                    f" touch{seen}.{cost_only} It overlaps with the cluster's headroom, so it is never added"
+                    " to a total."
                 ),
             }
         entry = {"kind": "profile", "what": f"CPU in {title}", "value": _pct(share)}
         evidence = [{**entry, "env": env} if env else entry]
         if contract.is_number(cost):
             evidence.append({"kind": "utilization", "what": "cost of the cluster a year", "value": f"${cost:,.0f}"})
-        finding = _base(f"g2-{name}-{category}", "G2", ["G2.2", "G1.4"], "G2.2", cluster.get("owner") or name)
+        text = f"{name} spends {_pct(share)} of its CPU in {title}, going by {_profile_words(profile, end='')}."
+        not_measured = [
+            "Which frames hold this CPU, and how much of it a fix would remove: the rules read the shares,"
+            " not the flame graph."
+        ]
+        if not on_path:
+            text += f" Cost only: {position.basis}."
+            evidence += _path_evidence(cluster, surfaces)
+            if position.state == contract.NOT_CHECKED:
+                not_measured.append(f"Whether the response waits on this CPU: {position.basis}.")
+        finding = _base(f"{group.lower()}-{name}-{category}", group, [rule, "G1.4"], rule, cluster.get("owner") or name)
         finding.update(
             clusters=[name],
             category=category,
-            finding=f"{name} spends {_pct(share)} of its CPU in {title}, going by {_profile_words(profile, end='')}.",
+            finding=text,
             ask=f"Find the frames behind the {title} CPU in the profile, and cut what the service can do without.",
             # The share is read off the profile. A profile that stands in for prod makes it an inference.
             confidence="measured" if env == "prod" else "inferred",
             evidence=evidence + _utilization_evidence(utilization),
-            not_measured=[
-                "Which frames hold this CPU, and how much of it a fix would remove: the rules read the shares,"
-                " not the flame graph."
-            ]
-            + _profile_gaps(profile, "the share, and the dollars with it, can be higher"),
+            not_measured=not_measured + _profile_gaps(profile, "the share, and the dollars with it, can be higher"),
         )
         candidates.append(Candidate(finding, size, None))
     return candidates
@@ -826,7 +843,7 @@ def report(bundle: Dict[str, Any], index: Optional[RuleIndex] = None, scope: Sco
             left_out.add("Outside the scope of the run", name)
             continue
         # Where the CPU goes is worth a look wherever the cluster sits, so every profiled cluster gets these.
-        found: List[Candidate] = cost_categories(name, cluster, index)
+        found: List[Candidate] = cost_categories(name, cluster, index, surfaces)
         if group == "G2":
             found.append(latency_first(name, cluster, index, surfaces))
         elif group == "G4":
@@ -859,7 +876,8 @@ def report(bundle: Dict[str, Any], index: Optional[RuleIndex] = None, scope: Sco
     by_id = {f["id"]: f for f in findings}
     for finding in findings:
         calls_hold_the_request = finding["group"] == "G3" and contract.claim(finding)["kind"] == contract.TIME
-        if not calls_hold_the_request and not finding.get("category"):
+        cpu_on_the_path = finding["group"] == "G2" and finding.get("category")
+        if not calls_hold_the_request and not cpu_on_the_path:
             continue
         waits = by_id.get(f"g2-{finding['clusters'][0]}")
         if not waits or {finding["conclusion"], waits["conclusion"]} != {contract.APPLIES}:

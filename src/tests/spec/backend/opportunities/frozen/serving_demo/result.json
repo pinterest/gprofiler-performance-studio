@@ -1,7 +1,7 @@
 {
   "run": {
     "skill": "efficiency-opportunity-serving",
-    "version": "0.2.0"
+    "version": "0.3.0"
   },
   "opportunities": [
     {
@@ -326,6 +326,247 @@
         }
       ],
       "not_measured": [],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g1-ranker-serde",
+      "group": "G1",
+      "rules": [
+        "G1.7",
+        "G1.4"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.7",
+      "owner": "ranking-team",
+      "clusters": [
+        "ranker"
+      ],
+      "category": "serde",
+      "finding": "ranker spends 3% of its CPU in serialization. The response does not wait on ranker, so cutting it saves cost, not latency.",
+      "ask": "Find the frames behind the serialization CPU in the profile, and cut what ranker can do without.",
+      "factors": [
+        {
+          "factor": "memory",
+          "state": "clear",
+          "basis": "memory at 55% p95, limit 90%"
+        },
+        {
+          "factor": "disk_space",
+          "state": "clear",
+          "basis": "disk space at 12% p95, limit 90%"
+        },
+        {
+          "factor": "disk_io",
+          "state": "clear",
+          "basis": "disk I/O at 6% p95, limit 80%"
+        },
+        {
+          "factor": "network",
+          "state": "clear",
+          "basis": "not a fan-out root on network-optimized hosts, so the network is not what holds its hosts"
+        },
+        {
+          "factor": "shard",
+          "state": "clear",
+          "basis": "its hosts hold no shard"
+        }
+      ],
+      "conclusion": "applies",
+      "when": null,
+      "size": {
+        "kind": "upper_bound",
+        "usd_per_year": 45000,
+        "basis": "3% of the CPU of a cluster that costs $1,500,000 a year; a cost saving only, and it overlaps with its headroom"
+      },
+      "confidence": "measured",
+      "evidence": [
+        {
+          "kind": "profile",
+          "what": "CPU in serialization",
+          "value": "3%",
+          "env": "prod"
+        },
+        {
+          "kind": "utilization",
+          "what": "cost of the cluster a year",
+          "value": "$1,500,000"
+        },
+        {
+          "kind": "trace",
+          "what": "share of the home request path",
+          "value": "3%"
+        }
+      ],
+      "not_measured": [
+        "How much of it a fix would remove."
+      ],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g1-notif-worker-logging_metrics",
+      "group": "G1",
+      "rules": [
+        "G1.7",
+        "G1.4"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.7",
+      "owner": "notifications-team",
+      "clusters": [
+        "notif-worker"
+      ],
+      "category": "logging_metrics",
+      "finding": "notif-worker spends 5% of its CPU in logging and metrics, going by its canary profile. The request waits on the push provider there, not on its CPU, so cutting it saves cost, not latency.",
+      "ask": "Find the frames behind the logging and metrics CPU in the profile, and cut what notif-worker can do without.",
+      "factors": [
+        {
+          "factor": "memory",
+          "state": "clear",
+          "basis": "memory at 35% p95, limit 90%"
+        },
+        {
+          "factor": "disk_space",
+          "state": "clear",
+          "basis": "disk space at 8% p95, limit 90%"
+        },
+        {
+          "factor": "disk_io",
+          "state": "clear",
+          "basis": "disk I/O at 20% p95, limit 80%"
+        },
+        {
+          "factor": "network",
+          "state": "clear",
+          "basis": "not a fan-out root on network-optimized hosts, so the network is not what holds its hosts"
+        },
+        {
+          "factor": "shard",
+          "state": "clear",
+          "basis": "its hosts hold no shard"
+        }
+      ],
+      "conclusion": "applies",
+      "when": null,
+      "size": {
+        "kind": "upper_bound",
+        "usd_per_year": 30000,
+        "basis": "5% of the CPU of a cluster that costs $600,000 a year; a cost saving only, and it overlaps with its headroom"
+      },
+      "confidence": "inferred",
+      "evidence": [
+        {
+          "kind": "profile",
+          "what": "CPU in logging and metrics",
+          "value": "5%",
+          "env": "canary"
+        },
+        {
+          "kind": "utilization",
+          "what": "cost of the cluster a year",
+          "value": "$600,000"
+        },
+        {
+          "kind": "trace",
+          "what": "share of the home request path",
+          "value": "12%"
+        },
+        {
+          "kind": "trace",
+          "what": "share of its time on the path spent waiting on an outside party",
+          "value": "91%"
+        }
+      ],
+      "not_measured": [
+        "How much of it a fix would remove.",
+        "The prod profile: this one is from canary."
+      ],
+      "blocked_by": [],
+      "unlocks": []
+    },
+    {
+      "id": "g1-ranker-compression",
+      "group": "G1",
+      "rules": [
+        "G1.7",
+        "G1.4"
+      ],
+      "rule_status": "draft",
+      "classified_by": "G1.7",
+      "owner": "ranking-team",
+      "clusters": [
+        "ranker"
+      ],
+      "category": "compression",
+      "finding": "ranker spends 8% of its CPU in compression. The response does not wait on ranker, so cutting it saves cost, not latency.",
+      "ask": "Find out what its data would cost to move with less compression before changing the level.",
+      "factors": [
+        {
+          "factor": "memory",
+          "state": "clear",
+          "basis": "memory at 55% p95, limit 90%"
+        },
+        {
+          "factor": "disk_space",
+          "state": "clear",
+          "basis": "disk space at 12% p95, limit 90%"
+        },
+        {
+          "factor": "disk_io",
+          "state": "clear",
+          "basis": "disk I/O at 6% p95, limit 80%"
+        },
+        {
+          "factor": "network",
+          "state": "clear",
+          "basis": "not a fan-out root on network-optimized hosts, so the network is not what holds its hosts"
+        },
+        {
+          "factor": "shard",
+          "state": "clear",
+          "basis": "its hosts hold no shard"
+        },
+        {
+          "factor": "transfer_cost",
+          "state": "not_checked",
+          "basis": "the evidence does not say how much data it compresses, or what a gigabyte costs"
+        }
+      ],
+      "conclusion": "not_concluded",
+      "when": null,
+      "size": {
+        "kind": "not_sized",
+        "usd_per_year": null,
+        "basis": "not concluded: what its data would cost to move with less compression is not in the evidence",
+        "if_it_applies": {
+          "kind": "upper_bound",
+          "usd_per_year": 120000,
+          "basis": "8% of the CPU of a cluster that costs $1,500,000 a year; a cost saving only, and it overlaps with its headroom"
+        }
+      },
+      "confidence": "measured",
+      "evidence": [
+        {
+          "kind": "profile",
+          "what": "CPU in compression",
+          "value": "8%",
+          "env": "prod"
+        },
+        {
+          "kind": "utilization",
+          "what": "cost of the cluster a year",
+          "value": "$1,500,000"
+        },
+        {
+          "kind": "trace",
+          "what": "share of the home request path",
+          "value": "3%"
+        }
+      ],
+      "not_measured": [
+        "How much of it a fix would remove."
+      ],
       "blocked_by": [],
       "unlocks": []
     },
@@ -879,237 +1120,6 @@
       "unlocks": []
     },
     {
-      "id": "g2-ranker-compression",
-      "group": "G2",
-      "rules": [
-        "G2.2",
-        "G1.4"
-      ],
-      "rule_status": "draft",
-      "classified_by": "G2.2",
-      "owner": "ranking-team",
-      "clusters": [
-        "ranker"
-      ],
-      "category": "compression",
-      "finding": "ranker spends 8% of its CPU in compression, and the response does not wait on ranker.",
-      "ask": "Nothing to do here while that holds.",
-      "factors": [
-        {
-          "factor": "critical_path",
-          "state": "blocks",
-          "basis": "it takes 3% of the home request at most, under 5%: the response does not wait on it"
-        },
-        {
-          "factor": "memory",
-          "state": "clear",
-          "basis": "memory at 55% p95, limit 90%"
-        },
-        {
-          "factor": "disk_space",
-          "state": "clear",
-          "basis": "disk space at 12% p95, limit 90%"
-        },
-        {
-          "factor": "disk_io",
-          "state": "clear",
-          "basis": "disk I/O at 6% p95, limit 80%"
-        },
-        {
-          "factor": "network",
-          "state": "clear",
-          "basis": "not a fan-out root on network-optimized hosts, so the network is not what holds its hosts"
-        },
-        {
-          "factor": "shard",
-          "state": "clear",
-          "basis": "its hosts hold no shard"
-        },
-        {
-          "factor": "transfer_cost",
-          "state": "not_checked",
-          "basis": "the evidence does not say how much data it compresses, or what a gigabyte costs"
-        }
-      ],
-      "conclusion": "does_not_apply",
-      "when": null,
-      "size": {
-        "kind": "not_sized",
-        "usd_per_year": null,
-        "basis": "does not apply: ranker takes 3% of the home request at most, so the response does not wait on it"
-      },
-      "confidence": "measured",
-      "evidence": [
-        {
-          "kind": "profile",
-          "what": "CPU in compression",
-          "value": "8%",
-          "env": "prod"
-        },
-        {
-          "kind": "utilization",
-          "what": "cost of the cluster a year",
-          "value": "$1,500,000"
-        }
-      ],
-      "not_measured": [
-        "How much of it a fix would remove."
-      ],
-      "blocked_by": [],
-      "unlocks": []
-    },
-    {
-      "id": "g2-ranker-serde",
-      "group": "G2",
-      "rules": [
-        "G2.2",
-        "G1.4"
-      ],
-      "rule_status": "draft",
-      "classified_by": "G2.2",
-      "owner": "ranking-team",
-      "clusters": [
-        "ranker"
-      ],
-      "category": "serde",
-      "finding": "ranker spends 3% of its CPU in serialization, and the response does not wait on ranker.",
-      "ask": "Nothing to do here while that holds.",
-      "factors": [
-        {
-          "factor": "critical_path",
-          "state": "blocks",
-          "basis": "it takes 3% of the home request at most, under 5%: the response does not wait on it"
-        },
-        {
-          "factor": "memory",
-          "state": "clear",
-          "basis": "memory at 55% p95, limit 90%"
-        },
-        {
-          "factor": "disk_space",
-          "state": "clear",
-          "basis": "disk space at 12% p95, limit 90%"
-        },
-        {
-          "factor": "disk_io",
-          "state": "clear",
-          "basis": "disk I/O at 6% p95, limit 80%"
-        },
-        {
-          "factor": "network",
-          "state": "clear",
-          "basis": "not a fan-out root on network-optimized hosts, so the network is not what holds its hosts"
-        },
-        {
-          "factor": "shard",
-          "state": "clear",
-          "basis": "its hosts hold no shard"
-        }
-      ],
-      "conclusion": "does_not_apply",
-      "when": null,
-      "size": {
-        "kind": "not_sized",
-        "usd_per_year": null,
-        "basis": "does not apply: ranker takes 3% of the home request at most, so the response does not wait on it"
-      },
-      "confidence": "measured",
-      "evidence": [
-        {
-          "kind": "profile",
-          "what": "CPU in serialization",
-          "value": "3%",
-          "env": "prod"
-        },
-        {
-          "kind": "utilization",
-          "what": "cost of the cluster a year",
-          "value": "$1,500,000"
-        }
-      ],
-      "not_measured": [
-        "How much of it a fix would remove."
-      ],
-      "blocked_by": [],
-      "unlocks": []
-    },
-    {
-      "id": "g2-notif-worker-logging_metrics",
-      "group": "G2",
-      "rules": [
-        "G2.2",
-        "G1.4"
-      ],
-      "rule_status": "draft",
-      "classified_by": "G2.2",
-      "owner": "notifications-team",
-      "clusters": [
-        "notif-worker"
-      ],
-      "category": "logging_metrics",
-      "finding": "notif-worker spends 5% of its CPU in logging and metrics, going by its canary profile.",
-      "ask": "Nothing to do here while that holds.",
-      "factors": [
-        {
-          "factor": "critical_path",
-          "state": "blocks",
-          "basis": "it takes 12% of the home request, and 91% of that is waiting on an outside party, not on its CPU"
-        },
-        {
-          "factor": "memory",
-          "state": "clear",
-          "basis": "memory at 35% p95, limit 90%"
-        },
-        {
-          "factor": "disk_space",
-          "state": "clear",
-          "basis": "disk space at 8% p95, limit 90%"
-        },
-        {
-          "factor": "disk_io",
-          "state": "clear",
-          "basis": "disk I/O at 20% p95, limit 80%"
-        },
-        {
-          "factor": "network",
-          "state": "clear",
-          "basis": "not a fan-out root on network-optimized hosts, so the network is not what holds its hosts"
-        },
-        {
-          "factor": "shard",
-          "state": "clear",
-          "basis": "its hosts hold no shard"
-        }
-      ],
-      "conclusion": "does_not_apply",
-      "when": null,
-      "size": {
-        "kind": "not_sized",
-        "usd_per_year": null,
-        "basis": "does not apply: the request waits on the push provider while it is in notif-worker, not on its CPU"
-      },
-      "confidence": "inferred",
-      "evidence": [
-        {
-          "kind": "profile",
-          "what": "CPU in logging and metrics",
-          "value": "5%",
-          "env": "canary"
-        },
-        {
-          "kind": "utilization",
-          "what": "cost of the cluster a year",
-          "value": "$600,000"
-        }
-      ],
-      "not_measured": [
-        "How much of it a fix would remove.",
-        "The prod profile: this one is from canary."
-      ],
-      "blocked_by": [],
-      "unlocks": []
-    },
-    {
       "id": "g3-feed-api-feature-store",
       "group": "G3",
       "rules": [
@@ -1244,9 +1254,9 @@
       "account-api"
     ],
     "conclusions": {
-      "applies": 10,
-      "not_concluded": 2,
-      "does_not_apply": 5
+      "applies": 12,
+      "not_concluded": 3,
+      "does_not_apply": 2
     }
   },
   "totals": {
@@ -1266,6 +1276,10 @@
       "serde": 504000,
       "rpc_framework": 144000,
       "gc": 96000
+    },
+    "cost_only_upper_bound_by_cost_category": {
+      "serde": 45000,
+      "logging_metrics": 30000
     }
   },
   "deep_dive": [
@@ -1274,9 +1288,10 @@
       "answers": {
         "transfer_cost": "tradeoffs.compression: compressed_gb_per_day, ratio and usd_per_gb"
       },
-      "findings": 1,
+      "findings": 2,
       "clusters": [
-        "feed-api"
+        "feed-api",
+        "ranker"
       ]
     },
     {

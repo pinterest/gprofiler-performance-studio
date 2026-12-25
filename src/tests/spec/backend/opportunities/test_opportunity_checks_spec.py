@@ -28,11 +28,13 @@ import pytest
 from backend.opportunities import ledger, views
 from backend.opportunities.pipeline import Conflict, Invalid
 from opportunity_support import (
+    COST_ONLY,
     DOES_NOT_APPLY,
     NOT_CONCLUDED,
     answered,
     applying,
     finding,
+    following,
     frozen,
     lands,
     make_pipeline,
@@ -57,10 +59,11 @@ CATEGORIES_BY_HAND = {
     "g2-feed-api-rpc_framework": (6, 144_000),
     "g2-feed-api-gc": (4, 96_000),
     "g2-feed-api-compression": (3, 72_000),  # what it would be: not concluded
-    "g2-ranker-compression": (8, None),  # the response does not wait on ranker
-    "g2-ranker-serde": (3, None),
-    "g2-notif-worker-logging_metrics": (5, None),  # read off a canary profile
     "g2-search-root-compression": (5, None),  # 5% of 1,200,000 is $60,000 of CPU; the data costs more to move
+    # The response does not wait on these clusters, so the same arithmetic gives a cost saving only.
+    "g1-ranker-serde": (3, 45_000),  # 3% of 1,500,000
+    "g1-ranker-compression": (8, 120_000),  # what it would be: not concluded
+    "g1-notif-worker-logging_metrics": (5, 30_000),  # 5% of 600,000, read off a canary profile
 }
 
 
@@ -76,7 +79,8 @@ def test_correct_findings_pass_with_the_group_and_dollars_worked_out_by_hand(boo
     assert {name for name, row in rows.items() if row["status"] == ledger.NOT_CONCLUDED} == NOT_CONCLUDED
     assert {name for name, row in rows.items() if row["status"] == ledger.DOES_NOT_APPLY} == DOES_NOT_APPLY
     assert {name for name, row in rows.items() if row["status"] == ledger.CHECKED} == set(applying())
-    assert len(applying()) == 10
+    assert len(applying()) == 12
+    assert COST_ONLY <= set(rows) and {rows[name]["finding"]["group"] for name in COST_ONLY} == {"G1"}
     for opportunity_id, (group, usd) in BY_HAND.items():
         recomputed = rows[opportunity_id]["check_result"]["recomputed"]
         assert (recomputed["group"], recomputed["usd_per_year"]) == (group, usd), opportunity_id
@@ -122,6 +126,39 @@ def test_a_cost_category_finding_passes_only_with_a_category_the_profile_shows(b
     row = book.get(changed["id"])
     assert row["status"] == ledger.CHECK_FAILED
     assert any(reason in problem for problem in row["check_result"]["problems"])
+
+
+def test_where_the_response_waits_decides_whether_cost_category_cpu_is_a_latency_fix_or_cost_only(book, clock):
+    pipeline = make_pipeline(book, clock)
+    correct = frozen("result.json")["opportunities"]
+
+    # The response waits on feed-api (38% of the home request): its serialization CPU is not cost only.
+    as_cost_only = finding(
+        "g2-feed-api-serde",
+        id="g1-feed-api-serde",
+        group="G1",
+        rules=["G1.7", "G1.4"],
+        classified_by="G1.7",
+        unlocks=[],
+    )
+    as_cost_only["factors"] = [f for f in as_cost_only["factors"] if f["factor"] != "critical_path"]
+    # It does not wait on ranker (3% of it): ranker's serialization CPU is no part of a latency fix,
+    # not even one that is then ruled out. It is reported once, as a cost saving.
+    as_latency_fix = following(
+        finding("g1-ranker-serde", id="g2-ranker-serde", group="G2", rules=["G2.2", "G1.4"], classified_by="G2.2"),
+        critical_path="blocks",
+    )
+    others = [f for f in correct if f["id"] not in ("g2-feed-api-serde", "g1-ranker-serde")]
+
+    pipeline.ingest_run(run_payload(others + [as_cost_only, as_latency_fix]), "analyzer")
+
+    for finding_id, reason in (
+        ("g1-feed-api-serde", "the response waits on feed-api (G2), so CPU in a cost category there is G2.2"),
+        ("g2-ranker-serde", "the evidence puts ranker in G1, not G2; CPU in a cost category there is cost only (G1.7)"),
+    ):
+        row = book.get(finding_id)
+        assert row["status"] == ledger.CHECK_FAILED, finding_id
+        assert any(reason in problem for problem in row["check_result"]["problems"]), row["check_result"]["problems"]
 
 
 @pytest.mark.parametrize("wrong", frozen("wrong_findings.json"), ids=lambda w: w["why_wrong"])

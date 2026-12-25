@@ -102,10 +102,10 @@ def test_an_opportunity_from_its_first_run_to_its_measured_outcome(pg_book):
     pipeline.ingest_run(run_payload(correct + [wrong]), "analyzer")
     statuses = {row["opportunity_id"]: row["status"] for row in pg_book.list()}
     assert statuses.pop("g1-kv-cache") == ledger.CHECK_FAILED
-    # Ten apply and go on. One waits for evidence and five were ruled out: those stay where they are.
+    # Twelve apply and go on. Two wait for evidence and two were ruled out: those stay where they are.
     assert statuses == {f["id"]: lands(f["id"]) for f in correct}
-    assert sorted(statuses.values()).count(ledger.CHECKED) == 10
-    assert sorted(statuses.values()).count(ledger.DOES_NOT_APPLY) == 5
+    assert sorted(statuses.values()).count(ledger.CHECKED) == 12
+    assert sorted(statuses.values()).count(ledger.DOES_NOT_APPLY) == 2
 
     # The verifier answers, and at L0 everything waits for an expert.
     verify_all(pipeline)

@@ -1,6 +1,6 @@
 {
   "family": "serving-headroom",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Rule index of the serving headroom analyzers. Efficiency experts own the thresholds and the factors. A rule's thresholds pick the candidates; its factors are what else has to hold before the rule applies to a cluster, and every finding answers each one from the evidence file: clear, blocks or not_checked. Whether a rule is vetted, and how far it may go, is set in the policy file, not here.",
   "recompute": {
     "usd_tolerance": 1,
@@ -98,6 +98,7 @@
       "thresholds": {"floor_binds_min_over_max_pct": 90, "min_scale_down_gap_pct": 10, "step_pct_low": 5, "step_pct_high": 10}
     },
     "G1.6": {"title": "Size and timing", "thresholds": {"target_cpu_avg_pct": 60, "target_cpu_p95_pct": 75}, "factors": ["cpu_under_target"]},
+    "G1.7": {"title": "CPU by cost category, cost only", "thresholds": {"min_category_cpu_pct": 2}},
     "G2.1": {"title": "Where latency breaks under load", "thresholds": {}},
     "G2.2": {
       "title": "CPU by cost category",

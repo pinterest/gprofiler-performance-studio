@@ -282,8 +282,12 @@ def _callers_latency(index: RuleIndex, subject: Subject) -> Answer:
     return Answer(contract.CLEAR if held >= target else contract.BLOCKS, basis)
 
 
-def _critical_path(index: RuleIndex, subject: Subject) -> Answer:
-    cluster = subject.cluster
+def path_position(index: RuleIndex, cluster: Dict[str, Any]) -> Answer:
+    """Whether the response waits on a cluster's CPU, and what in the traces says so.
+
+    Clear: it does, so CPU cut there is part of the latency fix (G2.2). Anything else, and the same
+    CPU is a cost saving only (G1.7): the response does not wait on it, or the traces cannot tell.
+    """
     group = classify(cluster, index)
     if group is None:
         return Answer(contract.NOT_CHECKED, "the traces do not show where it sits on a request")
@@ -296,10 +300,16 @@ def _critical_path(index: RuleIndex, subject: Subject) -> Answer:
         return Answer(contract.CLEAR, f"{words}, and the response waits on its own work")
     floor = index.threshold("G1.1", "max_path_share_pct")
     if share < floor:
-        return Answer(contract.BLOCKS, f"{words} at most, under {_number(floor)}%: the response does not wait on it")
+        most = "under 0.1%" if share < 0.05 else f"{_number(share)}%"
+        basis = f"its largest share of a request is {most} ({surface}), under {_number(floor)}%"
+        return Answer(contract.BLOCKS, f"{basis}: the response does not wait on it")
     outside = lowest_share(cluster.get("outside_wait_pct")) or 0
     basis = f"{words}, and {_number(outside)}% of that is waiting on an outside party, not on its CPU"
     return Answer(contract.BLOCKS, basis)
+
+
+def _critical_path(index: RuleIndex, subject: Subject) -> Answer:
+    return path_position(index, subject.cluster)
 
 
 def _transfer_cost(index: RuleIndex, subject: Subject) -> Answer:

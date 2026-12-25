@@ -20,8 +20,10 @@
     G3  Downstream calls          many small or serial calls into another service
     G4  ML scoring and retrieval  seen only through callers; memory holds the hosts
 
-G2 also holds the CPU a cost category takes (rule G2.2): one finding a category, for any profiled
-cluster, sized as an upper bound so that serialization or compression can be added up across services.
+The CPU a cost category takes gets one finding a category, for any profiled cluster, sized as an
+upper bound so that serialization or compression can be added up across services. Where the response
+waits on the cluster's own work it is part of the latency fix (rule G2.2). Anywhere else the same CPU
+saves cost and no latency, and it is reported as cost only (rule G1.7), away from the latency figures.
 
 The findings come from an analyzer: a skill run by an agent, or the rules as code in
 ``serving_headroom_findings.py``. This module recomputes, from the evidence file alone, the parts of
@@ -76,7 +78,7 @@ def call_saving_ms(call: Dict[str, Any]) -> Optional[float]:
 class ServingAnalyzer(Analyzer):
     allowed_when: Tuple[Optional[str], ...] = (None,)
     allowed_kinds: Tuple[str, ...] = contract.SIZE_KINDS
-    names_cost_category = False  # whether a finding of the group may be about one cost category
+    category_rule: Optional[str] = None  # the rule a finding of the group rests on when it is about one cost category
 
     def expected_ids(self, finding: Dict[str, Any]) -> List[str]:
         raise NotImplementedError
@@ -118,10 +120,12 @@ class ServingAnalyzer(Analyzer):
             problems.append(f"rules: none of them belongs to {self.group}")
 
         # A finding that names a cost category is counted under that category across services, so
-        # only the rule about cost categories may name one.
+        # only the rules about cost categories may name one.
         category = finding.get("category")
-        if category is not None and not self.names_cost_category:
-            problems.append(f"category: a {self.group} finding is not about a cost category; only G2.2 names one")
+        if category is not None and self.category_rule is None:
+            problems.append(
+                f"category: a {self.group} finding is not about a cost category; only G1.7 and G2.2 name one"
+            )
         elif category is not None and category not in self.index.cost_categories:
             known = ", ".join(sorted(self.index.cost_categories))
             problems.append(f"category: {category} is not a cost category in the rule index ({known})")
@@ -133,6 +137,9 @@ class ServingAnalyzer(Analyzer):
             # Timing is for what can be acted on. A finding that is open, or does not apply, has none.
             if finding.get("when") is not None:
                 problems.append(f"when: must be null for a finding that is {finding['conclusion']}")
+        elif category is not None:
+            if finding.get("when") is not None:
+                problems.append("when: must be null; CPU in a cost category has no timing bucket")
         elif finding.get("when") not in self.allowed_when:
             allowed = ", ".join(str(w) if w else "null" for w in self.allowed_when)
             problems.append(f"when: {self.group} allows {allowed}")
@@ -193,6 +200,53 @@ class ServingAnalyzer(Analyzer):
         if finding["conclusion"] != conclusion and not (skipped or unknown):
             problems.append(f"conclusion: says {finding['conclusion']}, the factors add up to {conclusion}")
 
+    def _check_cost_category(self, finding: Dict[str, Any], name: str, cluster: Dict[str, Any], check: Check) -> None:
+        """The CPU one cost category takes. The profile in the evidence has to show the share, and the
+        dollars are the cluster's cost times that share.
+
+        Which rule it rests on follows from where the cluster sits: G2.2 where the response waits on
+        its own work, G1.7 (cost only) anywhere else. So CPU off the request path cannot be filed
+        under the latency fixes, and CPU on it cannot be filed as cost only.
+        """
+        rule = str(self.category_rule)
+        problems, category, size = check.problems, finding["category"], contract.claim(finding)
+        group = check.recomputed["group"]
+        if rule == "G2.2" and group != "G2":
+            problems.append(
+                f"group: the evidence puts {name} in {group or 'no group'}, not G2; CPU in a cost category there"
+                " is cost only (G1.7)"
+            )
+        if rule == "G1.7" and group == "G2":
+            problems.append(f"group: the response waits on {name} (G2), so CPU in a cost category there is G2.2")
+        if size["kind"] == contract.COUNTED:
+            problems.append(
+                "size.kind: CPU in a cost category overlaps with the cluster's headroom; it is upper_bound, never counted"
+            )
+        profile = cluster.get("profile") or {}
+        share = (profile.get("cpu_by_category_pct") or {}).get(category)
+        floor = self.index.threshold(rule, "min_category_cpu_pct")
+        if not contract.is_number(share):
+            problems.append(f"{rule}: the profile of {name} in the evidence has no CPU share for {category}")
+            return
+        check.recomputed["category_cpu_pct"] = share
+        if share < floor:
+            problems.append(f"{rule}: {category} is {share}% of the CPU of {name}, under {floor}%")
+        if finding["confidence"] == "measured" and profile.get("env") != "prod":
+            problems.append("confidence: a share read off a stand-in profile is inferred for prod, not measured")
+        if size["kind"] != contract.UPPER_BOUND:
+            return
+        # Whether hosts can come out at all is a factor: the common check has answered it.
+        cost = (cluster.get("utilization") or {})[
+            "usd_per_year"
+        ]  # the common check has made sure dollars come with a cost
+        expected = cost * share / 100
+        check.recomputed["usd_per_year"] = int(round(expected))
+        if abs(size["usd_per_year"] - expected) > self.index.usd_tolerance:
+            problems.append(
+                f"size: reported ${size['usd_per_year']:,} a year, the evidence gives ${int(round(expected)):,} "
+                f"({share}% of the CPU of a cluster that costs ${cost:,})"
+            )
+
     def _check_headroom(
         self, finding: Dict[str, Any], utilization: Dict[str, Any], check: Check, at_most: Optional[float] = None
     ) -> Optional[float]:
@@ -239,14 +293,25 @@ class ServingAnalyzer(Analyzer):
 
 
 class CanRunHotter(ServingAnalyzer):
+    """G1 holds two kinds of finding, told apart by whether the finding names a cost category.
+
+    Without one it is the headroom of a cluster the response does not wait on: ``g1-<cluster>``.
+    With one it is the CPU that cost category takes where the response does not wait on it (G1.7):
+    ``g1-<cluster>-<category>``, a cost saving only, and always an upper bound.
+    """
+
     group = "G1"
     allowed_when = ("now", "after_check", "after_code_fix")
     allowed_kinds = (contract.COUNTED, contract.UPPER_BOUND, contract.NOT_SIZED)
+    category_rule = "G1.7"
 
     def expected_ids(self, finding: Dict[str, Any]) -> List[str]:
-        return [f"g1-{contract.acting_cluster(finding)}"]
+        name, category = contract.acting_cluster(finding), finding.get("category")
+        return [f"g1-{name}-{category}" if category is not None else f"g1-{name}"]
 
     def required_rules(self, finding: Dict[str, Any], bundle: Dict[str, Any]) -> List[str]:
+        if finding.get("category") is not None:
+            return ["G1.7", "G1.4"]  # sized in hosts that come out, so it answers whether hosts can
         cluster = (bundle.get("clusters") or {}).get(contract.acting_cluster(finding)) or {}
         # Where the request passes through the cluster, it is G1 only because it waits on an outside
         # party, and then its own work must not queue (G1.3). Off the path, nothing waits on that.
@@ -261,6 +326,11 @@ class CanRunHotter(ServingAnalyzer):
             return
         group = classify(cluster, self.index)
         check.recomputed["group"] = group
+        if finding.get("category") is not None:
+            self._check_cost_category(finding, name, cluster, check)
+            return
+        if "G1.7" in finding["rules"]:
+            problems.append("category: a finding from G1.7 names the cost category it is about")
         # A tier seen only through its callers can be handed over when its hosts hold no shard.
         holds_shard = hosts_hold_shard(cluster)
         handed_over = "G4.3" in finding["rules"] and group == "G4" and not holds_shard
@@ -282,14 +352,14 @@ class LatencyFirst(ServingAnalyzer):
     """G2 holds two kinds of finding, told apart by whether the finding names a cost category.
 
     Without one it is the headroom of a cluster the response waits on: ``g2-<cluster>``, counted once
-    the latency fixes land. With one it is the CPU that cost category takes (G2.2):
-    ``g2-<cluster>-<category>``, for any profiled cluster, and always an upper bound.
+    the latency fixes land. With one it is the CPU that cost category takes on the request path (G2.2):
+    ``g2-<cluster>-<category>``, for a cluster the response waits on, and always an upper bound.
     """
 
     group = "G2"
     allowed_when = ("after_latency_fix", "after_check", None)
     allowed_kinds = (contract.COUNTED, contract.UPPER_BOUND, contract.NOT_SIZED)
-    names_cost_category = True
+    category_rule = "G2.2"
 
     def expected_ids(self, finding: Dict[str, Any]) -> List[str]:
         name, category = contract.acting_cluster(finding), finding.get("category")
@@ -332,41 +402,6 @@ class LatencyFirst(ServingAnalyzer):
             share = self._check_headroom(finding, cluster.get("utilization") or {}, check)
             if share is not None and share <= 0:
                 problems.append(f"size: {name} runs over target, so nothing can be counted until the fixes land")
-
-    def _check_cost_category(self, finding: Dict[str, Any], name: str, cluster: Dict[str, Any], check: Check) -> None:
-        """The CPU one cost category takes (G2.2). The profile in the evidence has to show the share,
-        and the dollars are the cluster's cost times that share, whichever group the cluster is in."""
-        problems, category, size = check.problems, finding["category"], contract.claim(finding)
-        if finding.get("when") is not None:
-            problems.append("when: must be null; CPU in a cost category has no timing bucket")
-        if size["kind"] == contract.COUNTED:
-            problems.append(
-                "size.kind: CPU in a cost category overlaps with the cluster's headroom; it is upper_bound, never counted"
-            )
-        profile = cluster.get("profile") or {}
-        share = (profile.get("cpu_by_category_pct") or {}).get(category)
-        floor = self.index.threshold("G2.2", "min_category_cpu_pct")
-        if not contract.is_number(share):
-            problems.append(f"G2.2: the profile of {name} in the evidence has no CPU share for {category}")
-            return
-        check.recomputed["category_cpu_pct"] = share
-        if share < floor:
-            problems.append(f"G2.2: {category} is {share}% of the CPU of {name}, under {floor}%")
-        if finding["confidence"] == "measured" and profile.get("env") != "prod":
-            problems.append("confidence: a share read off a stand-in profile is inferred for prod, not measured")
-        if size["kind"] != contract.UPPER_BOUND:
-            return
-        # Whether hosts can come out at all, and whether the CPU is on the request path, are factors.
-        cost = (cluster.get("utilization") or {})[
-            "usd_per_year"
-        ]  # the common check has made sure dollars come with a cost
-        expected = cost * share / 100
-        check.recomputed["usd_per_year"] = int(round(expected))
-        if abs(size["usd_per_year"] - expected) > self.index.usd_tolerance:
-            problems.append(
-                f"size: reported ${size['usd_per_year']:,} a year, the evidence gives ${int(round(expected)):,} "
-                f"({share}% of the CPU of a cluster that costs ${cost:,})"
-            )
 
 
 class DownstreamCalls(ServingAnalyzer):
@@ -501,17 +536,23 @@ class MlScoringAndRetrieval(ServingAnalyzer):
         return None  # nothing was counted, so there is no prediction to compare with
 
 
+# Where the upper bounds of the cost category findings of a group are added up, one figure a category.
+_BY_CATEGORY = {"G2": "upper_bound_by_cost_category", "G1": "cost_only_upper_bound_by_cost_category"}
+
+
 def totals(findings: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
     """Group totals, from counted sizes only. Upper bounds and G4 figures are never added to them.
 
     CPU by cost category is summed across clusters on its own, one figure a category: how much the
-    clusters in the run spend on it. Those are upper bounds and overlap with the group totals.
+    clusters in the run spend on it. Those are upper bounds and overlap with the group totals. What
+    is on the request path (G2.2) and what saves cost only (G1.7) are kept apart.
     """
     out: Dict[str, Dict[str, int]] = {
         "G1": {"now": 0, "after_check": 0, "after_code_fix": 0},
         "G2": {"after_latency_fix": 0},
         "not_counted": {"G4_fleet_cost": 0, "G4_by_cpu_alone": 0},
         "upper_bound_by_cost_category": {},
+        "cost_only_upper_bound_by_cost_category": {},
     }
     for finding in findings:
         group, size = finding.get("group"), finding.get("size") or {}
@@ -522,15 +563,19 @@ def totals(findings: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
             out["G1"][finding["when"]] += int(usd)
         elif group == "G2" and size.get("kind") == contract.COUNTED:
             out["G2"]["after_latency_fix"] += int(usd)
-        elif group == "G2" and size.get("kind") == contract.UPPER_BOUND and isinstance(finding.get("category"), str):
-            by_category = out["upper_bound_by_cost_category"]
+        elif (
+            group in _BY_CATEGORY
+            and size.get("kind") == contract.UPPER_BOUND
+            and isinstance(finding.get("category"), str)
+        ):
+            by_category = out[_BY_CATEGORY[group]]
             by_category[finding["category"]] = by_category.get(finding["category"], 0) + int(usd)
         elif group == "G4" and size.get("kind") == contract.NOT_COUNTED:
             out["not_counted"]["G4_fleet_cost"] += int(usd)
             if contract.is_number(size.get("by_cpu_alone_usd_per_year")):
                 out["not_counted"]["G4_by_cpu_alone"] += int(size["by_cpu_alone_usd_per_year"])
-    by_category = out["upper_bound_by_cost_category"]
-    out["upper_bound_by_cost_category"] = dict(sorted(by_category.items(), key=lambda pair: (-pair[1], pair[0])))
+    for key in _BY_CATEGORY.values():
+        out[key] = dict(sorted(out[key].items(), key=lambda pair: (-pair[1], pair[0])))
     return out
 
 
