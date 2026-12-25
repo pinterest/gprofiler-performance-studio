@@ -971,6 +971,41 @@ class DeepDive(unittest.TestCase):
             ],
         )
 
+    def test_from_the_command_line_the_second_pass_reads_the_windows_of_the_first(self):
+        bundle = built(self.tmp.name)  # built at NOW, which is long ago for the clock of this test
+        paths = {name: os.path.join(self.tmp.name, name) for name in ("bundle.json", "result.json", "deep.json")}
+        for name, content in (
+            ("bundle.json", bundle),
+            ("result.json", {"deep_dive": [{"needs": "disk_io", "clusters": ["feed-api-prod"]}]}),
+            ("deep.json", {"clusters": {"feed-api-prod": {"utilization": {"disk_busy_p95_pct": 12}}}}),
+        ):
+            with open(paths[name], "w") as f:
+                json.dump(content, f)
+        cfg, evidence = load(self.tmp.name, deep_dive_sources=self.SOURCES)
+        registry = registry_with(FakeProfiles({"feed-api": PROFILE}))
+        windows = []
+
+        def recording(options, ctx):
+            windows.append((ctx.utilization_start, ctx.utilization_end))
+            return eb.table_source(options, ctx)
+
+        registry.source("table", recording)
+
+        with mock.patch("builtins.print"):  # it prints the path of the file it wrote
+            status = eb.second_pass(paths["result.json"], cfg, evidence, registry, self.tmp.name, with_profiles=False)
+
+        self.assertEqual(status, 0)
+        self.assertEqual(windows, [(NOW - dt.timedelta(days=evidence.utilization_days), NOW)])
+        with open(paths["bundle.json"]) as f:
+            after = json.load(f)
+        self.assertEqual(after["clusters"]["feed-api-prod"]["utilization"]["disk_busy_p95_pct"], 12)
+        self.assertEqual(after["deep_dives"][0]["at"], after["built"]["at"])
+
+    def test_a_bundle_that_does_not_say_when_it_was_built_is_read_as_of_now(self):
+        self.assertIsNone(eb.built_at({}))
+        self.assertIsNone(eb.built_at({"built": {"at": "yesterday"}}))
+        self.assertEqual(eb.built_at({"built": {"at": "2026-12-24T12:00:00Z"}}), NOW)
+
     def test_what_nothing_is_configured_to_answer_is_named_as_missing(self):
         work = [{"needs": "compression_transfer", "clusters": ["feed-api-prod"]}]
 

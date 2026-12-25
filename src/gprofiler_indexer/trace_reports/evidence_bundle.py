@@ -1521,7 +1521,8 @@ def deep_dive(
     already have is ignored, so the second pass adds facts and never clusters or calls.
 
     The bundle is changed in place and returned. What was fetched, from which source and for how
-    many clusters, is kept under "deep_dives".
+    many clusters, is kept under "deep_dives". ``now`` is the end of the windows the sources read:
+    the command line passes the time the bundle was built, so both passes cover the same windows.
     """
     now = now or dt.datetime.now(dt.timezone.utc)
     ctx = Context(cfg, evidence, now)
@@ -1583,6 +1584,15 @@ def deep_dive(
     return bundle
 
 
+def built_at(bundle: Dict[str, Any]) -> Optional[dt.datetime]:
+    """When the first pass ran. The second pass reads the same windows, so one file never mixes two weeks."""
+    try:
+        at = dt.datetime.strptime(str((bundle.get("built") or {}).get("at")), "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+    return at.replace(tzinfo=dt.timezone.utc)
+
+
 def second_pass(
     result_path: str, cfg: tf.Config, evidence: Evidence, registry: Registry, out_dir: str, with_profiles: bool
 ) -> int:
@@ -1595,7 +1605,7 @@ def second_pass(
     if not isinstance(work, list):
         log(f"{result_path}: has no 'deep_dive' list; it is the result of an analyzer run on {path}")
         return 2
-    deep_dive(bundle, work, cfg, evidence, registry, out_dir, with_profiles=with_profiles)
+    deep_dive(bundle, work, cfg, evidence, registry, out_dir, with_profiles=with_profiles, now=built_at(bundle))
     with open(path, "w") as f:
         json.dump(bundle, f, indent=1)
     for m in bundle["deep_dives"][-1]["missing"]:

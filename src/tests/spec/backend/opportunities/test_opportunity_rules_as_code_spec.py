@@ -218,6 +218,22 @@ def test_hosts_that_hold_a_shard_come_out_only_as_the_replicas_the_data_does_not
     assert states(finding)["shard"] == "clear"
 
 
+def test_a_source_that_worked_out_that_hosts_hold_no_shard_says_how_and_the_finding_repeats_it(reported):
+    how = "the host count rose and fell by 18% within a day on 7 of 7 days"
+    worked_out = utilization(holds_shard=False, holds_shard_basis=f"  {how}\n")
+    stated = utilization(holds_shard=False)
+
+    _, found = reported(evidence({"api": cluster(utilization=worked_out), "jobs": cluster(utilization=stated)}))
+
+    def shard(finding):
+        return next(f["basis"] for f in finding["factors"] if f["factor"] == "shard")
+
+    # A reader who doubts the fact sees what it rests on. It is text from a source, shown and never acted on.
+    assert shard(found["g1-api"]) == f"its hosts hold no shard: {how}"
+    assert shard(found["g1-jobs"]) == "its hosts hold no shard"
+    assert sized(found["g1-api"]) == sized(found["g1-jobs"]) == ("applies", "counted", 600_000)
+
+
 def test_a_cluster_with_no_cpu_or_cost_in_the_evidence_is_no_candidate_and_is_named_in_the_notes(reported):
     clusters = {
         "ranker": cluster(),

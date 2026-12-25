@@ -114,7 +114,7 @@ until the field is there.
 | `utilization.mem_p95_pct`, `utilization.disk_p95_pct` | Memory and disk space in use, p95. | Whether memory or disk space holds the hosts. |
 | `utilization.disk_busy_p95_pct` | Share of the time the busiest data disk is busy, p95. | Whether the disks keep up with fewer hosts. |
 | `utilization.network_p95_pct` | Share of the host's network limit in use, p95. | Whether the network keeps up with fewer hosts. Without it, only a fan-out root on network-optimized hosts stays open. |
-| `utilization.holds_shard` | `true` when each host holds a shard of an index, a cache or a store. | Whether a host can go without data going with it. |
+| `utilization.holds_shard` | `true` when each host holds a shard of an index, a cache or a store. A source that works this out instead of reading it says how in `utilization.holds_shard_basis`, and the finding repeats it. | Whether a host can go without data going with it. |
 | `utilization.spare_replica_pct` | For hosts that hold a shard: the share that are replicas the data does not need. `0` when it needs them all. | How many of those hosts can go. It also caps the size. |
 | `load_test.cpu_pct_held` | The highest CPU at which latency and success rate held in a load test. | Whether callers hold up when a tier seen only through them runs hotter. |
 | `tradeoffs.compression` | `compressed_gb_per_day`, `ratio` and `usd_per_gb` of the data the cluster compresses. | Whether less compression saves more CPU than the extra bytes cost to move. |
@@ -217,8 +217,10 @@ fetches them for the clusters whose findings wait on them, and for no others.
    ```
 
 The script reads `bundle.json`, adds what the sources returned, and writes it back. Traces are not
-read again. What was fetched, from which source and for how many clusters, is kept under
-`deep_dives`, with a `missing` entry for every need that nothing answered.
+read again. Sources are handed the windows of the first pass, which end when the bundle was built,
+so a second pass run a day later does not mix two weeks in one file. What was fetched, from which
+source and for how many clusters, is kept under `deep_dives`, with a `missing` entry for every need
+that nothing answered.
 
 | `needs` | Fetch | Into |
 | --- | --- | --- |

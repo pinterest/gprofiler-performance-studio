@@ -233,7 +233,10 @@ def _shard(index: RuleIndex, subject: Subject) -> Answer:
     if held is None:
         return Answer(contract.NOT_CHECKED, "the evidence does not say whether its hosts hold a shard")
     if not held:
-        return Answer(contract.CLEAR, "its hosts hold no shard")
+        # A source that worked this out, and did not read it off a config, says how under holds_shard_basis.
+        how = (subject.cluster.get("utilization") or {}).get("holds_shard_basis")
+        how = f": {' '.join(how.split())[:200]}" if isinstance(how, str) and how.strip() else ""
+        return Answer(contract.CLEAR, f"its hosts hold no shard{how}")
     spare = (subject.cluster.get("utilization") or {}).get("spare_replica_pct")
     if not contract.is_number(spare):
         basis = "each host holds a shard, so hosts can go only as replicas, and the evidence does not say how many"
